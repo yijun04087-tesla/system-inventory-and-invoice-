@@ -46,6 +46,7 @@ router.post(
 router.get("/documents/:id", requirePerm("invoices.view"), async (req, res) => {
   const { rows } = await pool.query("SELECT filename, mime, data FROM documents WHERE id = $1 AND employee_id IS NULL", [idParam(req.params.id)]);
   if (!rows.length) throw new HttpError(404, "File not found");
+  if (!rows[0].data) throw new HttpError(410, "This file was deleted when the invoice was approved");
   if (!can(req.user.role, "payments.view") && (await pool.query("SELECT 1 FROM payments WHERE document_id = $1", [idParam(req.params.id)])).rows.length) {
     throw new HttpError(403, "You don't have access to payment slips");
   }
@@ -219,8 +220,9 @@ async function loadInvoice(db, req, id) {
     }
     return { ...l, effective_stock_qty: stockQty, cost_per_stock_unit: cost, price_flag };
   });
-  const { rows: docs } = await db.query("SELECT id, filename, mime, size, page_no, created_at FROM documents WHERE invoice_id = $1 ORDER BY page_no, id", [id]);
-  inv.documents = docs;
+  const { rows: docs } = await db.query("SELECT id, filename, mime, size, page_no, created_at, data IS NULL AS deleted FROM documents WHERE invoice_id = $1 ORDER BY page_no, id", [id]);
+  inv.documents = docs.filter((d) => !d.deleted);
+  inv.files_deleted = docs.length - inv.documents.length;
   const { rows: pays } = await db.query("SELECT * FROM payments WHERE invoice_id = $1 ORDER BY paid_on, id", [id]);
   inv.payments = pays;
   inv.duplicates = await findDuplicates(db, inv);
@@ -230,7 +232,7 @@ async function loadInvoice(db, req, id) {
   if (!inv.invoice_date) inv.checks.push("Invoice date is missing");
   if (!(inv.total > 0)) inv.checks.push("Total is missing");
   if (inv.kind !== "receipt" && !inv.invoice_no) inv.checks.push("Invoice number is missing");
-  if (!inv.documents.length) inv.checks.push("No scan or file attached");
+  if (!docs.length) inv.checks.push("No scan or file attached");
   if (inv.lines.length && Math.abs(linesTotal - (inv.subtotal || inv.total)) > 0.05 && Math.abs(linesTotal - inv.total) > 0.05) {
     inv.checks.push(`Lines add up to ${linesTotal.toFixed(2)}, which is not the subtotal or total. A line may be missing or misread`);
   }
@@ -286,6 +288,16 @@ async function addPoMatching(db, inv) {
   if (grns.length && inv.receive_stock) inv.checks.push(`Stock for ${po[0].po_no} was already received (${grns.map((g) => g.grn_no).join(", ")}), so this invoice won't add it again`);
 }
 
+// Deletes the content of an invoice's own photos and files, for good. Payment slips and delivery photos stay.
+async function deleteInvoiceFiles(db, invoiceId) {
+  const { rowCount } = await db.query(
+    `UPDATE documents d SET data = NULL WHERE d.invoice_id = $1 AND d.data IS NOT NULL AND d.grn_id IS NULL
+       AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.document_id = d.id)`,
+    [invoiceId]
+  );
+  return rowCount;
+}
+
 // ---------- list ----------
 
 router.get("/invoices", requirePerm("invoices.view"), async (req, res) => {
@@ -306,7 +318,7 @@ router.get("/invoices", requirePerm("invoices.view"), async (req, res) => {
   const { rows } = await pool.query(
     `SELECT v.id, v.kind, v.status, v.supplier_id, v.supplier_name, v.invoice_no, v.invoice_date, v.due_date, v.category,
             v.total, v.receive_stock, v.created_by, v.created_at, v.approved_by, v.ocr_confidence, ${PAID_SQL} AS paid, ${UNREAD_SQL} AS unread,
-            (SELECT count(*)::int FROM documents d WHERE d.invoice_id = v.id) AS files
+            (SELECT count(*)::int FROM documents d WHERE d.invoice_id = v.id AND d.data IS NOT NULL) AS files
      FROM invoices v ${where.length ? "WHERE " + where.join(" AND ") : ""}
      ORDER BY COALESCE(v.invoice_date, v.created_at::date) DESC, v.id DESC LIMIT 500`,
     params
@@ -441,7 +453,7 @@ router.post("/invoices/:id/submit", requirePerm("invoices.edit"), async (req, re
   res.json(hidePayments(req, inv));
 });
 
-// Approve and post: creates the payable and, when chosen, the stock receipts.
+// Approve and post: creates the payable and, when chosen, the stock receipts. The photos are deleted.
 router.post("/invoices/:id/approve", requirePerm("invoices.approve"), async (req, res) => {
   const id = idParam(req.params.id);
   const inv = await withTransaction(async (db) => {
@@ -487,8 +499,9 @@ router.post("/invoices/:id/approve", requirePerm("invoices.approve"), async (req
         [id, cur.invoice_date || new Date().toISOString().slice(0, 10), cur.total, cur.paid_method || "cash", req.user.username]
       );
     }
+    const filesDeleted = await deleteInvoiceFiles(db, id);
     await audit(db, req.user, "invoice.approve", "invoice", id, {
-      total: cur.total, stock_lines_received: received, duplicate_override: cur.duplicates.length > 0,
+      total: cur.total, files_deleted: filesDeleted || undefined, stock_lines_received: received, duplicate_override: cur.duplicates.length > 0,
       stock_skipped_already_received: cur.receive_stock && cur.stock_already_received ? true : undefined,
     });
     return loadInvoice(db, req, id);

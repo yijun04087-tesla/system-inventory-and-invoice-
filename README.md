@@ -23,7 +23,8 @@ It grew out of the CCROW inventory app and keeps all of its data. It is being bu
   browser (OCR) and fills in supplier, invoice number, dates, totals, tax and lines, highlighted for checking next to
   the scan. Lines are matched to stock items (and remembered per supplier). Duplicate detection, price-change flags,
   review → approval → posting, optional stock receipt with cost update, payments (partial, method, proof),
-  receipts that are already paid, credit notes, voiding with stock reversal.
+  receipts that are already paid, credit notes, voiding with stock reversal. Approving an invoice deletes its photos
+  and files for good (payment slips stay).
 - **Owner dashboard**, **15 reports** (stock on hand, valuation, ledger, low stock with reorder suggestions, expiry,
   wastage, count variance, price history, invoice register, expenses by category, monthly expenses, supplier spend,
   payables ageing, payments, tax summary, exceptions) with print/PDF and CSV for Excel.

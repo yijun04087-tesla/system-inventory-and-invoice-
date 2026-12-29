@@ -112,6 +112,8 @@ function bulkAction(v) {
   if (["review", "pending_approval"].includes(v.status)) return can("invoices.approve") ? "approve" : null;
   return v.status === "posted" && v.balance > 0 && can("payments.edit") ? "pay" : null;
 }
+// Approving deletes the photos and files of an invoice for good, so say so before it happens.
+const filesDeletedText = (n) => `${n === 1 ? "The attached photo or file" : `The ${n} attached photos or files`} will be deleted for good. The details entered stay.`;
 const invoiceName = (v) => `${v.supplier_name || "No supplier"} · ${v.invoice_no || "#" + v.id}`;
 // Credit notes count the other way: they reduce what is owed.
 const sumOwed = (rows, key) => rows.reduce((s, v) => s + (v.kind === "credit_note" ? -v[key] : v[key]), 0);
@@ -293,6 +295,7 @@ async function bulkApproveDialog(chosen, reload, btn) {
         ${v.blocked ? `<div class="sub neg">Can't approve here: ${esc(v.blocked)}</div>` : v.checks.length ? `<div class="sub warn">${v.checks.map(esc).join(" · ")}</div>` : ""}</li>`)
       .join("")}</ul>
       <p class="right"><strong data-sum></strong></p>
+      <p class="note" data-files hidden></p>
       ${can("payments.edit") ? `<label class="check"><input type="checkbox" name="also_pay" /> Also mark them as paid in full</label><div data-pay hidden>${bulkPayFields()}</div>` : ""}
       <p class="muted bulk-progress"></p>`,
     onSubmit: async (f) => {
@@ -313,6 +316,9 @@ async function bulkApproveDialog(chosen, reload, btn) {
   const refresh = () => {
     const go = chosenIn(form);
     $("[data-sum]", form).textContent = `${go.length} to approve · ${fmtMoney(sumOwed(go, "total"))}`;
+    const files = go.reduce((n, v) => n + v.documents.length, 0);
+    $("[data-files]", form).hidden = !files;
+    $("[data-files]", form).textContent = files ? filesDeletedText(files) : "";
     if (form.also_pay) {
       $("[data-pay]", form).hidden = !form.also_pay.checked;
       $("button[type=submit]", form).textContent = form.also_pay.checked ? "Approve & mark paid" : "Approve";
@@ -363,7 +369,7 @@ async function loadInvoiceReview(main, id) {
       <div class="viewer card">
         <div class="viewer-tabs">${v.documents.map((d, i) => `<button class="chip ${i === 0 ? "active" : ""}" data-doc="${d.id}" data-mime="${esc(d.mime)}">${i + 1}. ${esc(d.filename)}</button>`).join("")}
           ${editable ? `<label class="chip add">+ Add file<input type="file" accept="image/*,application/pdf" id="add-doc" hidden /></label>` : ""}</div>
-        <div id="viewer-body" class="viewer-body">${v.documents.length ? "" : `<p class="empty">No file attached.${editable ? " Use “+ Add file” to attach the invoice or receipt." : ""}</p>`}</div>
+        <div id="viewer-body" class="viewer-body">${v.documents.length ? "" : `<p class="empty">${v.files_deleted ? "The photos were deleted when this invoice was approved." : "No file attached."}${editable ? " Use “+ Add file” to attach the invoice or receipt." : ""}</p>`}</div>
       </div>
       <form id="inv-form" class="card inv-form" autocomplete="off">
         ${v.ocr_confidence != null && editable ? `<p class="note ${v.ocr_confidence < 70 ? "bad" : ""}">Fields marked <span class="ocr-tag">OCR</span> were read from the scan (overall ${v.ocr_confidence}% sure). Compare them with the picture and correct anything wrong.</p>` : ""}
@@ -585,7 +591,7 @@ async function loadInvoiceReview(main, id) {
   $("#inv-approve")?.addEventListener("click", () =>
     act(async () => {
       await save();
-      const ok = await confirmDialog("Approve & post", `Post this ${KIND_LABELS[form.kind.value].toLowerCase()} for ${fmtMoney(form.total.value)}?${form.receive_stock.checked ? " Linked lines will be added to stock." : ""}`, { okLabel: "Approve & post" });
+      const ok = await confirmDialog("Approve & post", `Post this ${KIND_LABELS[form.kind.value].toLowerCase()} for ${fmtMoney(form.total.value)}?${form.receive_stock.checked ? " Linked lines will be added to stock." : ""}${v.documents.length ? ` ${filesDeletedText(v.documents.length)}` : ""}`, { okLabel: "Approve & post" });
       if (!ok) throw new Error("Not approved");
       await api(`/invoices/${id}/approve`, { method: "POST", body: { duplicate_ok: form.duplicate_ok?.checked || false } });
     }, "Approved and posted")
