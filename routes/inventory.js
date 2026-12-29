@@ -4,7 +4,7 @@ const { pool, withTransaction } = require("../db");
 const {
   HttpError, text, textOrNull, parseNumber, parseDate, round2, can, requirePerm, audit, getSettings, idParam,
 } = require("../lib/core");
-const { moveStock, ALL_REASONS, IN_REASONS, WASTE_REASONS, ITEM_COLUMNS } = require("../lib/stock");
+const { moveStock, NOT_SUPPLY_ONLY, ALL_REASONS, IN_REASONS, WASTE_REASONS, ITEM_COLUMNS } = require("../lib/stock");
 const { recordCostsLater } = require("../lib/recipes");
 
 const router = express.Router();
@@ -65,7 +65,7 @@ router.get("/items", requirePerm("stock.view"), async (req, res) => {
   const archived = req.query.archived === "1";
   const { rows } = await pool.query(
     `SELECT ${ITEM_COLUMNS}, (SELECT name FROM suppliers s WHERE s.id = items.supplier_id) AS supplier_name
-     FROM items WHERE active = $1 ORDER BY cat, name`,
+     FROM items WHERE active = $1 AND NOT supply_only ORDER BY cat, name`,
     [!archived]
   );
   res.json(rows.map((r) => hideCosts(req, r)));
@@ -128,7 +128,7 @@ router.put("/items/:id", requirePerm("items.edit"), async (req, res) => {
   const updated = await withTransaction(async (db) => {
     const { rows: found } = await db.query("SELECT * FROM items WHERE id = $1 FOR UPDATE", [id]);
     const before = found[0];
-    if (!before) throw new HttpError(404, "Item not found");
+    if (!before || before.supply_only) throw new HttpError(404, "Item not found");
 
     const fields = Object.keys(item).filter((k) => item[k] !== undefined && k !== "qty");
     const next = {};
@@ -165,7 +165,7 @@ router.delete("/items/:id", requirePerm("items.delete"), async (req, res) => {
 
 router.post("/items/:id/restore", requirePerm("items.delete"), async (req, res) => {
   const id = idParam(req.params.id);
-  const { rows } = await pool.query(`UPDATE items SET active = true, updated_at = now() WHERE id = $1 RETURNING ${ITEM_COLUMNS}`, [id]);
+  const { rows } = await pool.query(`UPDATE items SET active = true, updated_at = now() WHERE id = $1 AND NOT supply_only RETURNING ${ITEM_COLUMNS}`, [id]);
   if (!rows.length) throw new HttpError(404, "Item not found");
   await audit(null, req.user, "item.restore", "item", id, { name: rows[0].name });
   res.json(hideCosts(req, rows[0]));
@@ -186,12 +186,14 @@ router.post("/items/:id/adjust", requirePerm("stock.move"), async (req, res) => 
   if (reason === "correction" && !can(req.user.role, "items.edit")) throw new HttpError(403, "Only managers can correct stock");
   const unitCost = can(req.user.role, "costs.view") ? parseNumber(b.unit_cost, "unit cost", { decimals: 4 }) : undefined;
 
-  const updated = await withTransaction((db) =>
-    moveStock(db, id, change, {
+  const updated = await withTransaction(async (db) => {
+    const { rows: own } = await db.query("SELECT 1 FROM items WHERE id = $1 AND supply_only", [id]);
+    if (own.length) throw new HttpError(400, "This cup is now counted in Cup supply");
+    return moveStock(db, id, change, {
       reason, note: text(b.note) || null, username: req.user.username, unitCost,
       department: text(b.department) || null, batch: text(b.batch) || null, exp: parseDate(b.exp, "exp") || null,
-    })
-  );
+    });
+  });
   if (unitCost !== undefined) recordCostsLater(`${updated.name} came in at a new price`, req.user.username);
   res.json(hideCosts(req, updated));
 });
@@ -201,7 +203,7 @@ router.post("/items/:id/adjust", requirePerm("stock.move"), async (req, res) => 
 router.get("/movements", requirePerm("stock.view"), async (req, res) => {
   const limit = Math.min(Number(req.query.limit) || 100, 1000);
   const params = [limit];
-  const where = [];
+  const where = [NOT_SUPPLY_ONLY];
   if (req.query.item_id) {
     params.push(Number(req.query.item_id));
     where.push(`item_id = $${params.length}`);
@@ -221,7 +223,7 @@ router.get("/movements", requirePerm("stock.view"), async (req, res) => {
   const { rows } = await pool.query(
     `SELECT id, item_id, item_name, change, qty_after, reason, note, username, unit_cost, value, department,
             ref_type, ref_id, created_at
-     FROM stock_movements ${where.length ? "WHERE " + where.join(" AND ") : ""}
+     FROM stock_movements WHERE ${where.join(" AND ")}
      ORDER BY created_at DESC, id DESC LIMIT $1`,
     params
   );
@@ -252,9 +254,10 @@ router.post("/import", requirePerm("backup.import"), async (req, res) => {
       const item = itemInput({
         cat: raw.cat, name: raw.name, unit: raw.unit || "pcs", qty: raw.qty ?? 0, min: raw.min ?? 5, exp: raw.exp || null,
       });
-      const { rows: found } = await db.query("SELECT id, qty FROM items WHERE lower(cat) = lower($1) AND lower(name) = lower($2)", [item.cat, item.name]);
+      const { rows: found } = await db.query("SELECT id, qty, supply_only FROM items WHERE lower(cat) = lower($1) AND lower(name) = lower($2)", [item.cat, item.name]);
       if (found.length) {
         const cur = found[0];
+        if (cur.supply_only) continue; // counted in Cup supply, not here
         await db.query("UPDATE items SET unit = $1, min = $2, exp = $3, active = true, updated_at = now() WHERE id = $4", [item.unit, item.min ?? 5, item.exp, cur.id]);
         if (round2((item.qty ?? 0) - cur.qty) !== 0) {
           await moveStock(db, cur.id, (item.qty ?? 0) - cur.qty, { reason: "correction", note: "Backup import", username: req.user.username });

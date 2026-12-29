@@ -42,7 +42,8 @@ function settle(shops, orders, payments) {
 router.get("/supply", requirePerm("supply.view"), async (req, res) => {
   const [products, shops, prices, orders, lines, payments, accounts] = await Promise.all([
     pool.query(
-      `SELECT p.item_id AS id, i.name, i.qty AS stock, i.avg_cost AS cost, p.price, p.active AND i.active AS active
+      `SELECT p.item_id AS id, i.name, i.qty AS stock, i.avg_cost AS cost, p.price, i.unit, i.supply_only AS own,
+              p.active AND (i.active OR i.supply_only) AS active
        FROM supply_products p JOIN items i ON i.id = p.item_id ORDER BY i.name`
     ),
     pool.query("SELECT id, name, contact, address, terms_days FROM supply_shops ORDER BY lower(name)"),
@@ -51,7 +52,7 @@ router.get("/supply", requirePerm("supply.view"), async (req, res) => {
       `SELECT id, shop_id, order_date, due_date, delivered_on, pay_by, cancelled, total, note, document_id, created_by, delivered_by
        FROM supply_orders ORDER BY id DESC`
     ),
-    pool.query("SELECT order_id, item_id, item_name, qty, price, unit_cost FROM supply_order_lines ORDER BY id"),
+    pool.query("SELECT order_id, item_id, item_name, qty, unit, price, unit_cost FROM supply_order_lines ORDER BY id"),
     pool.query(
       `SELECT p.id, p.shop_id, p.paid_on, p.amount, p.created_by, a.name AS account, COALESCE(e.document_id, p.document_id) AS document_id
        FROM supply_payments p LEFT JOIN cash_entries e ON e.id = p.cash_entry_id LEFT JOIN cash_accounts a ON a.id = e.account_id
@@ -86,7 +87,7 @@ router.put("/supply/products/:id", requirePerm("supply.prices"), async (req, res
   const price = parseNumber(req.body?.price, "price", { required: true });
   if (!(price > 0)) throw new HttpError(400, "The price must be above zero");
   await withTransaction(async (db) => {
-    const { rows } = await db.query("SELECT name FROM items WHERE id = $1 AND active", [id]);
+    const { rows } = await db.query("SELECT name FROM items WHERE id = $1 AND (active OR supply_only)", [id]);
     if (!rows.length) throw new HttpError(404, "Item not found");
     await db.query(
       `INSERT INTO supply_products (item_id, price) VALUES ($1, $2)
@@ -104,6 +105,28 @@ router.delete("/supply/products/:id", requirePerm("supply.prices"), async (req, 
   if (!rowCount) throw new HttpError(404, "Not found");
   await audit(null, req.user, "supply.product.remove", "item", id);
   res.status(204).end();
+});
+
+// Cups kept only in Cup supply have their own count here instead of on the Stock page.
+router.get("/supply/products/:id/moves", requirePerm("supply.view"), async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT m.change, m.qty_after, m.reason, m.note, m.username, m.created_at
+     FROM stock_movements m JOIN items i ON i.id = m.item_id WHERE i.id = $1 AND i.supply_only ORDER BY m.id DESC LIMIT 10`,
+    [idParam(req.params.id)]
+  );
+  res.json(rows);
+});
+
+router.post("/supply/products/:id/stock", requirePerm("supply.edit"), async (req, res) => {
+  const id = idParam(req.params.id);
+  const change = parseNumber(req.body?.change, "amount", { required: true, allowNegative: true });
+  const unitCost = change > 0 && can(req.user.role, "costs.view") ? parseNumber(req.body?.unit_cost, "cost", { decimals: 4 }) : undefined;
+  const item = await withTransaction(async (db) => {
+    const { rows } = await db.query("SELECT 1 FROM items WHERE id = $1 AND supply_only", [id]);
+    if (!rows.length) throw new HttpError(400, "This one is counted on the Stock page");
+    return moveStock(db, id, change, { reason: change > 0 ? "in" : "out", note: textOrNull(req.body?.note), username: req.user.username, unitCost });
+  });
+  res.json({ name: item.name, stock: item.qty, unit: item.unit });
 });
 
 // ---------- shops ----------
@@ -195,7 +218,7 @@ async function saveOrder(req, id) {
     if (cur?.order.cancelled) throw new HttpError(400, "This order is cancelled");
     const shop = await lockShop(db, Number(b.shop_id) || 0);
     const { rows: products } = await db.query(
-      `SELECT i.id, i.name, p.active AND i.active AS active, COALESCE(sp.price, p.price) AS price
+      `SELECT i.id, i.name, i.unit, p.active AND (i.active OR i.supply_only) AS active, COALESCE(sp.price, p.price) AS price
        FROM supply_products p JOIN items i ON i.id = p.item_id
        LEFT JOIN supply_shop_prices sp ON sp.item_id = p.item_id AND sp.shop_id = $1
        WHERE p.item_id = ANY($2)`,
@@ -207,7 +230,9 @@ async function saveOrder(req, id) {
       const old = cur?.order.shop_id === shop.id ? cur.lines.find((x) => x.item_id === l.item_id) : null;
       if (!p || (!p.active && !old)) throw new HttpError(400, "That item is not on the Cups & prices list");
       if (!old && p.price == null) throw new HttpError(400, `Set a selling price for ${p.name} in Cups & prices first`);
-      return { ...l, name: p.name, price: old ? old.price : p.price };
+      // An order made in pieces before the cup changed to cartons can't keep its piece price.
+      if (old && old.unit !== p.unit) throw new HttpError(400, `${p.name} is now sold per ${p.unit}. Cancel this order and make a new one.`);
+      return { ...l, name: p.name, unit: p.unit, price: old ? old.price : p.price };
     });
     const total = round2(lines.reduce((t, l) => t + round2(l.qty * l.price), 0));
     const due = parseDate(b.due_date, "delivery date") || todayMY();
@@ -220,7 +245,7 @@ async function saveOrder(req, id) {
     const orderId = rows[0].id;
     await db.query("DELETE FROM supply_order_lines WHERE order_id = $1", [orderId]);
     for (const l of lines) {
-      await db.query("INSERT INTO supply_order_lines (order_id, item_id, item_name, qty, price) VALUES ($1,$2,$3,$4,$5)", [orderId, l.item_id, l.name, l.qty, l.price]);
+      await db.query("INSERT INTO supply_order_lines (order_id, item_id, item_name, qty, unit, price) VALUES ($1,$2,$3,$4,$5,$6)", [orderId, l.item_id, l.name, l.qty, l.unit, l.price]);
     }
     await audit(db, req.user, id ? "supply.order.update" : "supply.order.create", "supply_order", orderId, { no: orderNo(orderId), shop: shop.name, total });
     return { id: orderId, no: orderNo(orderId), total };
@@ -249,7 +274,8 @@ router.post("/supply/orders/:id/deliver", requirePerm("supply.edit"), async (req
     if (order.delivered_on) throw new HttpError(400, "This order is already delivered");
     if (order.cancelled) throw new HttpError(400, "This order is cancelled");
     for (const l of lines) {
-      const { rows } = await db.query("SELECT avg_cost FROM items WHERE id = $1 FOR UPDATE", [l.item_id]);
+      const { rows } = await db.query("SELECT avg_cost, unit FROM items WHERE id = $1 FOR UPDATE", [l.item_id]);
+      if (l.unit !== rows[0].unit) throw new HttpError(400, `${l.item_name} is now counted per ${rows[0].unit}. Cancel this order and make a new one.`);
       await moveStock(db, l.item_id, -l.qty, { reason: "supply", note: `${orderNo(id)} · ${shop.name}`, username: req.user.username, refType: "supply_order", refId: id });
       // A cost of 0 means nobody has filled it in, so the profit stays unknown instead of too high.
       await db.query("UPDATE supply_order_lines SET unit_cost = $1 WHERE id = $2", [rows[0].avg_cost > 0 ? rows[0].avg_cost : null, l.id]);
@@ -339,7 +365,7 @@ router.get("/supply/report.xlsx", requirePerm("supply.view"), async (req, res) =
   const { month, from, to } = monthOf(req.query);
   const { rows } = await pool.query(
     `SELECT o.id, o.delivered_on, s.name AS shop, o.total,
-            (SELECT string_agg(trim_scale(l.qty) || ' × ' || l.item_name, ', ' ORDER BY l.id) FROM supply_order_lines l WHERE l.order_id = o.id) AS cups
+            (SELECT string_agg(trim_scale(l.qty) || COALESCE(' ' || l.unit, '') || ' × ' || l.item_name, ', ' ORDER BY l.id) FROM supply_order_lines l WHERE l.order_id = o.id) AS cups
      FROM supply_orders o JOIN supply_shops s ON s.id = o.shop_id
      WHERE o.delivered_on BETWEEN $1 AND $2 ORDER BY o.delivered_on, o.id`,
     [from, to]

@@ -49,6 +49,8 @@ before(async () => {
   // Build the database the way the live one was built (old schema + seed), then upgrade it.
   await pool.query(fs.readFileSync(path.join(__dirname, "..", "database", "schema.sql"), "utf8"));
   await pool.query(fs.readFileSync(path.join(__dirname, "..", "database", "seed-items.sql"), "utf8"));
+  // Added on the live system by hand; migration 019 moves them to Cup supply.
+  await pool.query("INSERT INTO items (cat, name, unit) VALUES ('Plastic & Paperware', '12 oz printed cup', 'pcs'), ('Plastic & Paperware', '16 oz printed cup', 'pcs')");
   await migrate({ log: () => {} });
   await pool.query("INSERT INTO users (username, password_hash, role) VALUES ('boss', $1, 'admin')", [
     await bcrypt.hash("secret1", 4),
@@ -1304,7 +1306,7 @@ test("cup supply: prices, orders, delivery takes stock, payments land in cash fl
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(Buffer.from(await r.arrayBuffer()));
   const ws = wb.worksheets[0];
-  assert.equal(ws.getRow(5).getCell(4).value, "12 × PET 12oz Cup, 10 × PET 12oz Flat Lid");
+  assert.equal(ws.getRow(5).getCell(4).value, "12 pcs × PET 12oz Cup, 10 pcs × PET 12oz Flat Lid");
   assert.equal(ws.getRow(6).getCell(5).value, 176);
 
   assert.equal((await boss("DELETE", `/supply/payments/${pay.data.id}`)).status, 204);
@@ -1313,6 +1315,55 @@ test("cup supply: prices, orders, delivery takes stock, payments land in cash fl
   assert.equal(await stockOf(cup.id), start);
   assert.equal((await get()).shops[0].owed, 0);
   assert.equal((await boss("DELETE", `/supply/shops/${shop.data.id}`)).status, 400, "has orders");
+});
+
+test("cup supply: printed cups are counted per carton here and never in Stock", async () => {
+  const boss = (method, p, body) => call(method, p, { token: adminToken, body });
+  const find = async () => (await boss("GET", "/supply")).data.products.find((p) => p.name === "12 oz printed cup");
+  const cup = await find();
+  assert.deepEqual([cup.unit, cup.own, cup.active, cup.price, cup.stock], ["ctn", true, true, null, 0]);
+
+  // Hidden on the Stock page, also under Archived, and it can't be changed or brought back from there.
+  for (const p of ["/items", "/items?archived=1", "/export"]) assert.doesNotMatch(JSON.stringify((await boss("GET", p)).data), /printed cup/, p);
+  assert.equal((await boss("POST", `/items/${cup.id}/restore`)).status, 404);
+  assert.equal((await boss("PUT", `/items/${cup.id}`, { qty: 9 })).status, 404);
+  assert.equal((await boss("POST", `/items/${cup.id}/adjust`, { change: 5 })).status, 400);
+  await boss("POST", "/import", { items: [{ cat: "Plastic & Paperware", name: "12 oz printed cup", unit: "pcs", qty: 500 }] });
+  assert.equal((await find()).stock, 0);
+
+  // Cartons in and out, and a delivery takes them off.
+  const move = (body) => boss("POST", `/supply/products/${cup.id}/stock`, body);
+  assert.equal((await move({ change: 20, unit_cost: 100 })).data.stock, 20);
+  assert.equal((await move({ change: -1, note: "Damaged" })).data.stock, 19);
+  assert.equal((await move({ change: -50 })).status, 400);
+  assert.equal((await call("POST", `/supply/products/${cup.id}/stock`, { token: staffToken, body: { change: 1 } })).status, 403);
+  const plain = (await boss("GET", "/supply")).data.products.find((p) => !p.own);
+  assert.equal((await boss("POST", `/supply/products/${plain.id}/stock`, { change: 1 })).status, 400, "that one is counted in Stock");
+
+  const shop = await boss("POST", "/supply/shops", { name: "Carton shop" });
+  const lines = [{ item_id: cup.id, qty: 3 }];
+  assert.equal((await boss("POST", "/supply/orders", { shop_id: shop.data.id, lines })).status, 400, "needs a carton price");
+  assert.equal((await boss("PUT", `/supply/products/${cup.id}`, { price: 150 })).status, 200);
+  const order = await boss("POST", "/supply/orders", { shop_id: shop.data.id, lines });
+  assert.equal(order.data.total, 450);
+  assert.equal((await boss("POST", `/supply/orders/${order.data.id}/deliver`, {})).status, 200);
+  assert.equal((await find()).stock, 16);
+  const line = (await boss("GET", "/supply")).data.orders.find((o) => o.id === order.data.id).lines[0];
+  assert.deepEqual([line.unit, line.unit_cost], ["ctn", 100]);
+  assert.deepEqual((await boss("GET", `/supply/products/${cup.id}/moves`)).data.map((m) => m.change), [-3, -1, 20]);
+  assert.ok(!(await boss("GET", "/movements?limit=1000")).data.some((m) => m.item_id === cup.id), "not in the stock history");
+
+  // An order still in pieces can't take cartons off by mistake.
+  const old = await boss("POST", "/supply/orders", { shop_id: shop.data.id, lines });
+  await pool.query("UPDATE supply_order_lines SET unit = 'pcs' WHERE order_id = $1", [old.data.id]);
+  assert.equal((await boss("POST", `/supply/orders/${old.data.id}/deliver`, {})).status, 400);
+  assert.equal((await boss("PUT", `/supply/orders/${old.data.id}`, { shop_id: shop.data.id, lines })).status, 400);
+
+  // Taken off the list, it can still be put back.
+  await boss("DELETE", `/supply/products/${cup.id}`);
+  assert.equal((await find()).active, false);
+  assert.equal((await boss("PUT", `/supply/products/${cup.id}`, { price: 150 })).status, 200);
+  assert.equal((await find()).active, true);
 });
 
 // ---------- security ----------

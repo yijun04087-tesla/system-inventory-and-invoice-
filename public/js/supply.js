@@ -9,9 +9,15 @@ const supplyCup = (id) => supply.d.products.find((p) => p.id === Number(id));
 const supplyOrder = (id) => supply.d.orders.find((o) => o.id === Number(id));
 const cupPrice = (shop, cup) => shop?.prices[cup.id] ?? cup.price;
 const sumOf = (list, f) => Math.round(list.reduce((t, x) => t + f(x), 0) * 100) / 100;
-const cupsIn = (o) => sumOf(o.lines, (l) => l.qty);
-const cupsText = (o) => o.lines.map((l) => `${fmtNum(l.qty)} × ${l.item_name}`).join(", ");
-const cupCount = (n) => `${fmtNum(n)} item${n === 1 ? "" : "s"}`;
+const qtyText = (l) => `${fmtNum(l.qty)} ${l.unit || ""}`.trim();
+const cupsText = (o) => o.lines.map((l) => `${qtyText(l)} × ${l.item_name}`).join(", ");
+// Cartons and pieces are never added together: "5 ctn + 20 pcs".
+function cupCount(orders) {
+  const units = new Map();
+  for (const l of orders.flatMap((o) => o.lines)) units.set(l.unit, (units.get(l.unit) || 0) + l.qty);
+  return [...units].map(([unit, qty]) => qtyText({ qty: Math.round(qty * 100) / 100, unit })).join(" + ") || "0";
+}
+const perUnit = (c) => ({ ctn: "carton", pcs: "piece" }[c.unit] || c.unit);
 const termText = (s) => (s.terms_days ? `within ${s.terms_days} days` : "on delivery");
 
 function supplyBadge(o) {
@@ -89,7 +95,7 @@ function supplyOrderDialog(shopId, order = null) {
       i.disabled = price == null;
       if (price == null) i.value = "";
       const info = $(`[data-info="${c.id}"]`, form);
-      info.textContent = `${price == null ? "No price yet" : fmtMoney(price)} · ${fmtNum(c.stock)} in stock`;
+      info.textContent = `${price == null ? "No price yet" : `${fmtMoney(price)} per ${perUnit(c)}`} · ${fmtNum(c.stock)} ${c.unit} in stock`;
       info.classList.toggle("neg", qty > c.stock);
     });
     $("#supply-total", form).innerHTML = `Total <strong>${fmtMoney(total)}</strong>${short ? `<div class="neg">Not enough in stock yet. You can save it, but not deliver it.</div>` : ""}`;
@@ -113,10 +119,10 @@ const supplyActions = {
       title: `Deliver ${o.no}`,
       submitLabel: "Delivered",
       body: `<p><strong>${esc(supplyShop(o.shop_id).name)}</strong></p>
-        <dl class="facts wide">${o.lines.map((l) => `<dt>${esc(l.item_name)}</dt><dd>${fmtNum(l.qty)}</dd>`).join("")}</dl>
+        <dl class="facts wide">${o.lines.map((l) => `<dt>${esc(l.item_name)}</dt><dd>${esc(qtyText(l))}</dd>`).join("")}</dl>
         <label>Date <input type="date" name="delivered_on" value="${today()}" max="${today()}" required /></label>
         ${photoInput("Photo of the signed delivery note (optional)")}
-        <p class="hint">The cups come off the Stock page and ${fmtMoney(o.total)} is added to what this shop owes.</p>`,
+        <p class="hint">The cups come off your stock and ${fmtMoney(o.total)} is added to what this shop owes.</p>`,
       onSubmit: async (f) => {
         await api(`/supply/orders/${o.id}/deliver`, { method: "POST", body: { delivered_on: f.delivered_on.value, document_id: await uploadCashProof(f.proof.files[0]) } });
         toast("Delivered, stock updated");
@@ -125,7 +131,7 @@ const supplyActions = {
     });
   },
   async undo(id) {
-    if (!(await confirmDialog("Undo delivery", "The cups go back on the Stock page and the order waits for delivery again.", { okLabel: "Undo delivery" }))) return;
+    if (!(await confirmDialog("Undo delivery", "The cups go back on your stock and the order waits for delivery again.", { okLabel: "Undo delivery" }))) return;
     await api(`/supply/orders/${id}/undo-delivery`, { method: "POST" });
     toast("Delivery undone");
     route();
@@ -203,8 +209,8 @@ const supplyActions = {
     const c = supplyCup(id);
     openDialog({
       title: c.name,
-      body: `<label>We sell one for (RM) <input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" class="big-input" value="${c.price ?? ""}" required /></label>
-        <p class="hint">One means 1 of what the Stock page counts. ${c.cost > 0 ? `We pay ${fmtMoney(c.cost)}. ` : ""}Orders already made keep their old price.</p>`,
+      body: `<label>We sell one ${esc(perUnit(c))} for (RM) <input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" class="big-input" value="${c.price ?? ""}" required /></label>
+        <p class="hint">${c.cost > 0 ? `We pay ${fmtMoney(c.cost)}. ` : ""}Orders already made keep their old price.</p>`,
       actions: [{ label: "Stop selling", cls: "danger", onClick: async () => { await api(`/supply/products/${c.id}`, { method: "DELETE" }); toast("Removed from the list"); route(); } }],
       onSubmit: async (f) => {
         await api(`/supply/products/${c.id}`, { method: "PUT", body: { price: f.price.value } });
@@ -213,14 +219,40 @@ const supplyActions = {
       },
     });
   },
+  async stock(id) {
+    const c = supplyCup(id);
+    const moves = await api(`/supply/products/${c.id}/moves`);
+    const form = openDialog({
+      title: c.name,
+      body: `<p class="muted">In stock: <strong>${fmtNum(c.stock)} ${esc(c.unit)}</strong></p>
+        <div class="segmented"><label><input type="radio" name="kind" value="in" checked /> Came in</label><label><input type="radio" name="kind" value="out" /> Taken out</label></div>
+        <label>How many cartons? <input type="number" name="amount" min="0.01" step="0.01" inputmode="decimal" class="big-input" required /></label>
+        ${can("costs.view") ? `<label id="ctn-cost">We paid per carton (RM, optional) <input type="number" name="unit_cost" min="0" step="0.01" inputmode="decimal" /></label>` : ""}
+        <label>Note (optional) <input name="note" maxlength="200" /></label>
+        ${moves.length ? `<details><summary>Last changes</summary><div class="rows">${moves.map((m) => `<div class="acc-row"><div>${m.reason === "supply" ? esc(m.note) : `${m.change > 0 ? "Came in" : "Taken out"}${m.note ? ` · ${esc(m.note)}` : ""}`}<div class="sub">${fmtDate(m.created_at)} · ${esc(m.username || "")}</div></div>
+          <span class="nowrap"><strong class="${m.change > 0 ? "pos" : "neg"}">${m.change > 0 ? "+" : ""}${fmtNum(m.change)}</strong> <span class="muted">→ ${fmtNum(m.qty_after)}</span></span></div>`).join("")}</div></details>` : ""}
+        <p class="hint">Cartons delivered to shops come off by themselves, so don't take them out here.</p>`,
+      onSubmit: async (f) => {
+        const out = f.kind.value === "out";
+        const saved = await api(`/supply/products/${c.id}/stock`, {
+          method: "POST",
+          body: { change: Number(f.amount.value) * (out ? -1 : 1), unit_cost: out ? null : f.unit_cost?.value || null, note: f.note.value },
+        });
+        toast(`${saved.name}: now ${fmtNum(saved.stock)} ${saved.unit}`);
+        route();
+      },
+    });
+    form.addEventListener("change", () => $("#ctn-cost", form)?.toggleAttribute("hidden", form.kind.value === "out"));
+  },
   async addcup() {
     const listed = new Set(supply.d.products.filter((p) => p.active).map((p) => p.id));
-    const items = (await api("/items")).filter((i) => !listed.has(i.id));
+    const own = supply.d.products.filter((p) => p.own && !p.active).map((p) => ({ ...p, cat: "Cup supply" }));
+    const items = [...own, ...(await api("/items")).filter((i) => !listed.has(i.id))];
     openDialog({
       title: "Add cup or lid",
-      body: `<label>Item from the Stock page <select name="item" required>${options(items.map((i) => [i.id, `${i.name} (${i.cat})`]), "", { blank: "Choose…" })}</select></label>
+      body: `<label>Cup or lid <select name="item" required>${options(items.map((i) => [i.id, `${i.name} (${i.cat})`]), "", { blank: "Choose…" })}</select></label>
         <label>We sell one for (RM) <input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" class="big-input" required /></label>
-        <p class="hint">Not in the list? Add it on the Stock page first.</p>`,
+        <p class="hint">The price is for 1 of what the item is counted in. Not in the list? Add it on the Stock page first.</p>`,
       onSubmit: async (f) => {
         await api(`/supply/products/${f.item.value}`, { method: "PUT", body: { price: f.price.value } });
         toast("Added");
@@ -263,8 +295,8 @@ supplyView("supply", "Cup supply", () => {
     <div class="cash-buttons two">${supplyBtn("supply.edit", "order", "+ New order", "primary")}${supplyBtn("supply.pay", "pay", "Payment received", "in")}</div>
     <div class="money-cards ${can("supply.pay") ? "three" : ""}">
       ${!can("supply.pay") ? "" : `<div class="card money-card"><span class="muted">Shops owe us</span><span class="money-big">${fmtMoney(sumOf(owing, (s) => s.owed))}</span>${late ? `<span class="neg">${fmtMoney(late)} is late</span>` : `<span class="muted">Nothing late</span>`}</div>`}
-      <div class="card money-card"><span class="muted">Orders to deliver</span><span class="money-big">${waiting.length}</span><span class="muted">${cupCount(sumOf(waiting, cupsIn))}</span></div>
-      <div class="card money-card"><span class="muted">Delivered this month</span><span class="money-big">${fmtMoney(sumOf(done, (o) => o.total))}</span><span class="muted">${cupCount(sumOf(done, cupsIn))}</span></div>
+      <div class="card money-card"><span class="muted">Orders to deliver</span><span class="money-big">${waiting.length}</span><span class="muted">${esc(cupCount(waiting))}</span></div>
+      <div class="card money-card"><span class="muted">Delivered this month</span><span class="money-big">${fmtMoney(sumOf(done, (o) => o.total))}</span><span class="muted">${esc(cupCount(done))}</span></div>
     </div>
     <div class="grid2 top">
       <section><h2 class="section">To deliver</h2><div class="card rows">${waiting.map((o) => `<div class="acc-row"><div><a href="#/supplyorders/${o.id}"><strong>${esc(supplyShop(o.shop_id).name)}</strong></a> <span class="muted">${esc(o.no)}</span>
@@ -346,7 +378,7 @@ function supplyInvoice(o, s) {
       title: "Invoice",
       facts: [["No.", supplyInvoiceNo(o)], ["Date", docDate(o.order_date)], ["Order", o.no], ["Pay by", payBy]],
       columns: ["Qty", "Price", "Amount"],
-      rows: o.lines.map((l) => [l.item_name, fmtNum(l.qty), fmtMoney(l.price), fmtMoney(l.qty * l.price)]),
+      rows: o.lines.map((l) => [l.item_name, esc(qtyText(l)), fmtMoney(l.price), fmtMoney(l.qty * l.price)]),
       totals: o.delivered_on && o.left < o.total
         ? [["Total", fmtMoney(o.total)], ["Paid", fmtMoney(o.total - o.left)], ["Still to pay", fmtMoney(o.left)]] : [["Total", fmtMoney(o.total)]],
       bottom: docBlock("Remarks", o.note) + (c.invoice_terms ? docBlock("Payment and terms", `${c.invoice_terms}\nPlease write ${supplyInvoiceNo(o)} as the payment reference.`) : ""),
@@ -357,7 +389,7 @@ const supplyDelivery = (o, s) => supplyPaper(o, s, {
   title: o.cancelled ? "Cancelled order" : "Delivery order",
   facts: [["No.", supplyDeliveryNo(o)], ["Date", docDate(o.order_date)], ["Order", o.no]],
   columns: ["Qty"],
-  rows: o.lines.map((l) => [l.item_name, fmtNum(l.qty)]),
+  rows: o.lines.map((l) => [l.item_name, esc(qtyText(l))]),
   bottom: o.cancelled ? docBlock("Remarks", o.note) : docBlock("Remarks", [`Delivery Date: ${docDate(o.delivered_on || o.due_date)}`, o.note].filter(Boolean).join("\n")),
 });
 
@@ -381,23 +413,23 @@ function supplyShopPage(s) {
     <h2 class="section">Orders</h2>${supplyOrders(orders.filter((o) => o.shop_id === s.id), "No orders yet.")}
     <div class="grid2 top">${!can("supply.pay") ? "" : `<section><h2 class="section">Payments</h2><div class="card rows">${pays.map((p) => `<div class="acc-row"><div>${fmtDate(p.paid_on)}<div class="sub">${p.account ? `Into ${esc(p.account)} · ` : ""}${esc(p.created_by || "")}</div></div>
         <span class="nowrap"><strong class="pos">${fmtMoney(p.amount)}</strong> ${p.document_id && can("cash.view") ? `<button class="btn ghost small" data-supply="slip" data-id="${p.document_id}">Slip</button>` : ""}${supplyBtn("supply.pay", "unpay", "Delete", "ghost small danger", p.id)}</span></div>`).join("") || `<p class="empty">No payments yet.</p>`}</div></section>`}
-      <section><h2 class="section">Prices for this shop</h2><div class="card rows">${products.filter((c) => c.active).map((c) => `<div class="acc-row"><span>${esc(c.name)}</span><span class="nowrap">${s.prices[c.id] != null ? badge("Special", "ok") + " " : ""}<strong>${fmtMoney(cupPrice(s, c)) || "No price yet"}</strong></span></div>`).join("")}</div></section></div>`;
+      <section><h2 class="section">Prices for this shop</h2><div class="card rows">${products.filter((c) => c.active).map((c) => `<div class="acc-row"><span>${esc(c.name)}</span><span class="nowrap">${s.prices[c.id] != null ? badge("Special", "ok") + " " : ""}<strong>${cupPrice(s, c) == null ? "No price yet" : `${fmtMoney(cupPrice(s, c))} per ${esc(perUnit(c))}`}</strong></span></div>`).join("")}</div></section></div>`;
 }
 
 supplyView("supplyprices", "Cups & prices", () => {
   const cups = supply.d.products.filter((p) => p.active);
-  return `<div class="toolbar"><span class="muted">These come from the Stock page, so the number left is the same in both places.</span><span class="spacer"></span>${supplyBtn("supply.prices", "addcup", "+ Add cup or lid", "primary")}</div>
+  return `<div class="toolbar"><span class="muted">What we sell to other shops, and how many are left.</span><span class="spacer"></span>${supplyBtn("supply.prices", "addcup", "+ Add cup or lid", "primary")}</div>
     ${!cups.length ? `<div class="table-wrap"><p class="empty">No cups on the list yet.</p></div>` : `<div class="table-wrap supply-table"><table><thead><tr><th>Cup or lid</th><th class="num">In stock</th><th class="num hide-sm">We pay</th><th class="num">We sell</th><th class="num hide-sm">We earn</th><th></th></tr></thead>
-    <tbody>${cups.map((c) => `<tr><td class="item-name">${esc(c.name)}</td><td class="num">${fmtNum(c.stock)}</td><td class="num hide-sm">${c.cost > 0 ? fmtMoney(c.cost) : "—"}</td><td class="num">${c.price == null ? badge("Set price", "warn") : fmtMoney(c.price)}</td>
-      <td class="num hide-sm ${c.price != null && c.cost > c.price ? "neg" : "pos"}">${c.cost > 0 && c.price != null ? fmtMoney(c.price - c.cost) : "—"}</td><td class="actions-col">${supplyBtn("supply.prices", "price", c.price == null ? "Set price" : "Change", "small", c.id)}</td></tr>`).join("")}</tbody></table></div>`}
-    <p class="hint">Prices are for 1 of what the Stock page counts. "We pay" is the item's average cost there. A shop can also have its own special price; set it on the shop's page.</p>`;
+    <tbody>${cups.map((c) => `<tr><td class="item-name">${esc(c.name)}</td><td class="num nowrap">${fmtNum(c.stock)} <span class="muted">${esc(c.unit)}</span></td><td class="num hide-sm">${c.cost > 0 ? fmtMoney(c.cost) : "—"}</td><td class="num">${c.price == null ? badge("Set price", "warn") : fmtMoney(c.price)}</td>
+      <td class="num hide-sm ${c.price != null && c.cost > c.price ? "neg" : "pos"}">${c.cost > 0 && c.price != null ? fmtMoney(c.price - c.cost) : "—"}</td><td class="actions-col">${c.own ? supplyBtn("supply.edit", "stock", "Cartons", "small", c.id) + " " : ""}${supplyBtn("supply.prices", "price", c.price == null ? "Set price" : "Change", "small", c.id)}</td></tr>`).join("")}</tbody></table></div>`}
+    <p class="hint">Prices are for 1 carton (ctn) where it says ctn. Items without a Cartons button are counted on the Stock page. A shop can also have its own special price; set it on the shop's page.</p>`;
 });
 
 supplyView("supplyreport", "Monthly report", () => {
   const { orders, payments, shops } = supply.d;
   const list = orders.filter((o) => o.delivered_on?.startsWith(supply.month));
   const paid = payments.filter((p) => p.paid_on.startsWith(supply.month));
-  // The profit is only known when every cup had a cost on the Stock page at delivery.
+  // The profit is only known when every cup had a cost at delivery.
   const earned = (l) => (l.some((o) => o.lines.some((x) => x.unit_cost == null)) ? null : sumOf(l, (o) => o.total - sumOf(o.lines, (x) => x.qty * x.unit_cost)));
   const money = (n) => (n == null ? "—" : fmtMoney(n));
   const rows = shops
@@ -405,19 +437,20 @@ supplyView("supplyreport", "Monthly report", () => {
     .filter((r) => r.l.length || r.paid);
   const cups = new Map();
   for (const l of list.flatMap((o) => o.lines)) {
-    const c = cups.get(l.item_id) || cups.set(l.item_id, { name: l.item_name, qty: 0, sales: 0 }).get(l.item_id);
+    const key = `${l.item_id} ${l.unit}`;
+    const c = cups.get(key) || cups.set(key, { name: l.item_name, unit: l.unit, qty: 0, sales: 0 }).get(key);
     c.qty += l.qty;
     c.sales += l.qty * l.price;
   }
-  const line = (name, l, p, b = (x) => x) => `<tr><td>${b(name)}</td><td class="num">${b(fmtNum(sumOf(l, cupsIn)))}</td><td class="num">${b(fmtMoney(sumOf(l, (o) => o.total)))}</td><td class="num hide-sm">${b(money(earned(l)))}</td>${can("supply.pay") ? `<td class="num">${b(fmtMoney(p))}</td>` : ""}</tr>`;
+  const line = (name, l, p, b = (x) => x) => `<tr><td>${b(name)}</td><td class="num">${b(esc(cupCount(l)))}</td><td class="num">${b(fmtMoney(sumOf(l, (o) => o.total)))}</td><td class="num hide-sm">${b(money(earned(l)))}</td>${can("supply.pay") ? `<td class="num">${b(fmtMoney(p))}</td>` : ""}</tr>`;
   const next = shiftMonth(supply.month, 1);
   return `<div class="month-head"><h3>Cup supply report</h3><div class="month-pick"><button class="btn ghost small" data-supply="month" data-id="-1" aria-label="Previous month">‹</button><strong>${esc(monthLabel(supply.month))}</strong>
         <button class="btn ghost small" data-supply="month" data-id="1" aria-label="Next month" ${next > today().slice(0, 7) ? "disabled" : ""}>›</button></div>
       <div class="no-print"><button class="btn" data-supply="excel">Excel</button> <button class="btn" data-print>Print / PDF</button></div></div>
     <h2 class="section">By shop</h2>${!rows.length ? `<div class="table-wrap"><p class="empty">Nothing this month.</p></div>` : `<div class="table-wrap supply-table"><table><thead><tr><th>Shop</th><th class="num">Qty</th><th class="num">Sales</th><th class="num hide-sm">We earn</th>${can("supply.pay") ? `<th class="num">Paid to us</th>` : ""}</tr></thead>
       <tbody>${rows.map((r) => line(esc(r.s.name), r.l, r.paid)).join("")}</tbody><tfoot>${line("Total", list, sumOf(paid, (p) => p.amount), (x) => `<strong>${x}</strong>`)}</tfoot></table></div>`}
-    ${cups.size ? `<h2 class="section">By cup</h2><div class="table-wrap supply-table"><table><thead><tr><th>Cup or lid</th><th class="num">Qty</th><th class="num">Sales</th></tr></thead><tbody>${[...cups.values()].map((c) => `<tr><td>${esc(c.name)}</td><td class="num">${fmtNum(c.qty)}</td><td class="num">${fmtMoney(c.sales)}</td></tr>`).join("")}</tbody></table></div>` : ""}
-    <p class="hint">Counted on the day the cups are delivered.${can("supply.pay") ? ` "Paid to us" is money received this month, so it can include last month's cups.` : ""}${earned(list) == null ? ` "We earn" shows — when a cup had no cost on the Stock page.` : ""}</p>`;
+    ${cups.size ? `<h2 class="section">By cup</h2><div class="table-wrap supply-table"><table><thead><tr><th>Cup or lid</th><th class="num">Qty</th><th class="num">Sales</th></tr></thead><tbody>${[...cups.values()].map((c) => `<tr><td>${esc(c.name)}</td><td class="num">${esc(qtyText(c))}</td><td class="num">${fmtMoney(c.sales)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+    <p class="hint">Counted on the day the cups are delivered.${can("supply.pay") ? ` "Paid to us" is money received this month, so it can include last month's cups.` : ""}${earned(list) == null ? ` "We earn" shows — when a cup had no cost at delivery.` : ""}</p>`;
 });
 supplyActions.month = (n) => ((supply.month = shiftMonth(supply.month, Number(n))), route());
 supplyActions.excel = async () => downloadFile(`Cup supply ${monthLabel(supply.month)}.xlsx`, await api(`/supply/report.xlsx?month=${supply.month}`, { blob: true }));

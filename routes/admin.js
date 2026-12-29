@@ -3,7 +3,7 @@ const express = require("express");
 const bcrypt = require("bcryptjs");
 const { pool } = require("../db");
 const { HttpError, text, parseDate, round2, ROLES, can, mayManageRole, requirePerm, audit, getSettings, idParam, forgetUser } = require("../lib/core");
-const { WASTE_REASONS, stockAsOf } = require("../lib/stock");
+const { WASTE_REASONS, stockAsOf, NOT_SUPPLY_ONLY } = require("../lib/stock");
 const { supplierScores } = require("./purchasing");
 
 const router = express.Router();
@@ -319,7 +319,7 @@ const REPORTS = {
     async run({ from, to }) {
       const { rows } = await pool.query(
         `SELECT created_at, item_name, reason, change, qty_after, unit_cost, value, department, note, username
-         FROM stock_movements WHERE created_at >= $1::date AND created_at < $2::date + 1 ORDER BY created_at, id`,
+         FROM stock_movements WHERE created_at >= $1::date AND created_at < $2::date + 1 AND ${NOT_SUPPLY_ONLY} ORDER BY created_at, id`,
         [from, to]
       );
       return {
