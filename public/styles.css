@@ -719,26 +719,26 @@ label.cup-line:last-child { border-bottom: 0; }
 .cup-line input { width: 92px; text-align: right; }
 .cup-line .sub { display: block; }
 /* The invoice and delivery order look like the A4 page they print on, with the terms at the bottom. */
-.supply-doc { max-width: 800px; min-height: 1080px; padding: 44px 48px; display: flex; flex-direction: column; font-size: 15px; color: #18181b; }
-.doc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; padding-bottom: 18px; border-bottom: 3px solid #18181b; }
-.doc-head h2 { margin: 0; font-size: 32px; line-height: 1.1; letter-spacing: -.01em; white-space: nowrap; }
-.doc-company { display: block; margin-bottom: 6px; font-size: 22px; line-height: 1.2; }
+.supply-doc { --doc: #1d4ed8; max-width: 800px; min-height: 1080px; padding: 44px 48px; display: flex; flex-direction: column; font-size: 15px; color: #18181b; }
+.doc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; padding-bottom: 18px; border-bottom: 3px solid var(--doc); }
+.doc-head h2 { margin: 0; color: var(--doc); font-size: 32px; line-height: 1.1; letter-spacing: -.01em; white-space: nowrap; }
+.doc-company { display: block; color: var(--doc); margin-bottom: 6px; font-size: 22px; line-height: 1.2; }
 .doc-head .brand-logo { margin-bottom: 10px; }
 .doc-info { display: flex; justify-content: space-between; align-items: flex-start; gap: 32px; margin: 24px 0 28px; }
-.doc-label { margin-bottom: 4px; font-size: 13px; font-weight: 600; color: #52525b; }
+.doc-label { margin-bottom: 4px; font-size: 13px; font-weight: 600; color: var(--doc); }
 .doc-shop { display: block; font-size: 18px; }
 .doc-facts { display: grid; grid-template-columns: auto auto; gap: 4px 20px; margin: 0; flex: none; }
 .doc-facts dt { color: #52525b; }
 .doc-facts dd { margin: 0; font-weight: 600; text-align: right; }
 .doc-facts dt, .doc-facts dd { white-space: nowrap; }
 .doc-table { width: 100%; border-collapse: collapse; }
-.doc-table th { padding: 10px 8px; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: #18181b; background: #f4f4f5; border-bottom: 2px solid #18181b; }
+.doc-table th { padding: 10px 8px; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--doc); background: #eff4ff; border-bottom: 2px solid var(--doc); }
 .doc-table td { padding: 12px 8px; font-size: 16px; border-bottom: 1px solid #d4d4d8; }
 .doc-table tr { break-inside: avoid; }
 .doc-totals { align-self: flex-end; min-width: 300px; margin: 16px 0 24px; break-inside: avoid; }
 .doc-totals div { display: flex; justify-content: space-between; align-items: baseline; gap: 32px; padding: 5px 8px; }
 .doc-totals dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
-.doc-totals .main { margin-top: 6px; padding: 12px 8px; border-top: 2px solid #18181b; border-bottom: 2px solid #18181b; font-size: 21px; font-weight: 700; }
+.doc-totals .main { margin-top: 6px; padding: 12px 8px; border-top: 2px solid var(--doc); border-bottom: 2px solid var(--doc); color: var(--doc); font-size: 21px; font-weight: 700; }
 .doc-totals .main dd { font-weight: 700; }
 .doc-bottom { margin-top: auto; break-inside: avoid; }
 .doc-bottom > .doc-label { padding-top: 14px; border-top: 1px solid #a1a1aa; }
