@@ -292,6 +292,14 @@ test("invoice: upload, review, duplicate check, approve posts stock and cost", a
   assert.equal(butter.qty, 35);
   assert.equal(butter.last_cost, 8);
   assert.equal(butter.avg_cost, 7.1429);
+  // The photo is deleted on approval, but the same file is still recognised.
+  assert.equal(ok.data.documents.length, 0);
+  assert.equal(ok.data.files_deleted, 1);
+  assert.ok(!ok.data.checks.includes("No scan or file attached"));
+  assert.equal((await call("GET", `/documents/${doc.id}`, { token: financeToken })).status, 410);
+  assert.equal((await pool.query("SELECT data FROM documents WHERE id = $1", [doc.id])).rows[0].data, null);
+  const again = await fetch(base + "/documents", { method: "POST", headers: { Authorization: `Bearer ${storeToken}`, "Content-Type": "image/png" }, body: png });
+  assert.deepEqual((await again.json()).same_file_invoices, [invoiceId]);
   assert.equal((await call("POST", `/invoices/${invoiceId}/approve`, { token: financeToken })).status, 400, "cannot post twice");
   const locked = await call("PUT", `/invoices/${invoiceId}`, { token: financeToken, body: { lines: [] } });
   assert.equal(locked.status, 400);
@@ -314,6 +322,7 @@ test("invoice saved first and read later: reading fills it once and never overwr
   assert.equal(filled.data.unread, false);
   assert.equal(filled.data.total, 12);
   assert.equal(filled.data.documents.length, 2);
+  assert.equal((await call("GET", "/invoices", { token: financeToken })).data.find((v) => v.id === invoiceId).files, 0);
   assert.equal((await call("PUT", `/invoices/${a.id}`, { token: storeToken, body: { ...reading, total: 99 } })).status, 409);
 
   const b = await make("b");
@@ -328,6 +337,7 @@ test("invoice saved first and read later: reading fills it once and never overwr
   const none = await call("PUT", `/invoices/${c.id}`, { token: storeToken, body: { only_if_unread: true, lines: [], ocr_text: null, ocr_fields: { _source: null } } });
   assert.equal(none.data.unread, false);
   for (const v of [a, b, c]) assert.equal((await call("POST", `/invoices/${v.id}/reject`, { token: financeToken, body: { reason: "test" } })).status, 200);
+  assert.equal((await call("GET", `/invoices/${a.id}`, { token: financeToken })).data.documents.length, 2, "rejecting keeps the photos");
 });
 
 test("payments: partial, overpay blocked, void needs payments removed and reverses stock", async () => {
@@ -337,6 +347,12 @@ test("payments: partial, overpay blocked, void needs payments removed and revers
   assert.equal(p1.data.payment_status, "partial");
   assert.equal(p1.data.balance, 70);
   assert.equal((await call("POST", `/invoices/${invoiceId}/payments`, { token: financeToken, body: { amount: 71 } })).status, 400);
+  // A payment slip added after approval stays.
+  const slip = await (await fetch(base + "/documents", { method: "POST", headers: { Authorization: `Bearer ${financeToken}`, "Content-Type": "image/png" }, body: Buffer.from("slip") })).json();
+  const p0 = await call("POST", `/invoices/${invoiceId}/payments`, { token: financeToken, body: { amount: 1, document_id: slip.id } });
+  assert.deepEqual(p0.data.documents.map((d) => d.id), [slip.id]);
+  assert.equal((await fetch(`${base}/documents/${slip.id}`, { headers: { Authorization: `Bearer ${financeToken}` } })).status, 200);
+  await call("DELETE", `/payments/${p0.data.payments.find((p) => p.document_id === slip.id).id}`, { token: financeToken });
   const dash = (await call("GET", "/dashboard", { token: financeToken })).data;
   assert.equal(dash.unpaid_total, 70);
   assert.equal(dash.overdue_count, 0);
