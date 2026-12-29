@@ -756,6 +756,8 @@ label.cup-line:last-child { border-bottom: 0; }
   .money-cards.three > :first-child { grid-column: 1 / -1; }
   .supply-table th, .supply-table td { padding: 9px 8px; }
   .supply-table .link + .sub { white-space: nowrap; }
+  .supply-table .actions-col { white-space: normal; width: 1%; }
+  .supply-table .actions-col .btn { width: 100%; margin: 2px 0; }
 }
 /* Screen only: an A4 page is narrow enough to count as a phone. */
 @media screen and (max-width: 600px) {
