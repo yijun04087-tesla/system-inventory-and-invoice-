@@ -872,4 +872,7 @@ label.cup-line:last-child { border-bottom: 0; }
 }
 .petty-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .money-card { min-width: 0; }
-@media (max-width: 700px) { .money-card.petty { grid-column: 1 / -1; } }
+@media (max-width: 700px) {
+  .money-card.petty { grid-column: 1 / -1; }
+  .money-card:not(.petty) .split { grid-template-columns: 1fr; }
+}
