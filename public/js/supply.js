@@ -2,7 +2,7 @@
 // Cup supply: cups and lids sold to other shops. Everything on these pages comes from one request,
 // so moving between orders and shops needs no extra loading.
 
-const supply = { d: null, filter: "all", month: today().slice(0, 7) };
+const supply = { d: null, filter: "all", doc: "invoice", month: today().slice(0, 7) };
 const loadSupply = async () => (supply.d = await api("/supply"));
 const supplyShop = (id) => supply.d.shops.find((s) => s.id === Number(id));
 const supplyCup = (id) => supply.d.products.find((p) => p.id === Number(id));
@@ -71,7 +71,8 @@ function supplyOrderDialog(shopId, order = null) {
         lines: $$("[data-cup]", f).filter((i) => Number(i.value) > 0).map((i) => ({ item_id: Number(i.dataset.cup), qty: i.value })),
       };
       const saved = await api(order ? `/supply/orders/${order.id}` : "/supply/orders", { method: order ? "PUT" : "POST", body });
-      toast("Order saved");
+      supply.doc = "invoice";
+      toast(order ? "Order saved, invoice updated" : "Order saved, invoice ready");
       go(`#/supplyorders/${saved.id}`);
     },
   });
@@ -289,19 +290,66 @@ function supplyOrderPage(o) {
   return `<div class="page-head no-print"><a class="btn ghost small" href="#/supplyorders">← Orders</a><h1>${esc(o.no)}</h1>${supplyBadge(o)}<span class="spacer"></span>
       ${o.document_id ? `<button class="btn ghost" data-supply="photo" data-id="${o.id}">Signed note</button>` : ""}
       ${o.delivered_on ? supplyBtn("supply.prices", "undo", "Undo delivery", "ghost", o.id) : ""}
-      <button class="btn ghost" data-print>Print / PDF</button>
+      ${o.cancelled ? "" : `<button class="btn ghost" data-supply="print" data-id="${esc(`${supply.doc === "invoice" ? supplyInvoiceNo(o) : `Delivery order ${o.no}`} ${s.name}`)}">Print / PDF</button>`}
       ${open ? supplyBtn("supply.edit", "cancel", "Cancel order", "ghost danger", o.id) + supplyBtn("supply.edit", "edit", "Change", "", o.id) + supplyBtn("supply.edit", "deliver", "Mark as delivered", "primary", o.id) : ""}
       ${o.left > 0 ? supplyBtn("supply.pay", "pay", "Payment received", "primary", s.id) : ""}</div>
-    <div class="card supply-doc"><div class="po-head"><div><img class="brand-logo" src="logo.png" alt="${esc(state.settings.company_name || "")}" /><span class="legal-name">${esc(state.settings.legal_name ?? "Forsee Joy Sdn Bhd")}</span></div>
-        <div class="right"><strong>${o.delivered_on ? "Invoice" : "Delivery order"} ${esc(o.no)}</strong><br>Ordered ${fmtDate(o.order_date)}<br>${o.delivered_on ? `Delivered ${fmtDate(o.delivered_on)}<br>Pay by ${fmtDate(o.pay_by)}` : `Deliver by ${fmtDate(o.due_date)}`}</div></div>
-      <p><strong>To:</strong> ${esc(s.name)}${s.contact ? `<br><span class="muted">${esc(s.contact)}</span>` : ""}${s.address ? `<br><span class="muted">${esc(s.address)}</span>` : ""}</p>
-      <div class="table-wrap supply-table"><table><thead><tr><th>Cup or lid</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr></thead>
-        <tbody>${o.lines.map((l) => `<tr><td>${esc(l.item_name)}</td><td class="num">${fmtNum(l.qty)}</td><td class="num">${fmtMoney(l.price)}</td><td class="num">${fmtMoney(l.qty * l.price)}</td></tr>`).join("")}</tbody>
-        <tfoot><tr><td><strong>Total</strong></td><td class="num"><strong>${fmtNum(cupsIn(o))}</strong></td><td></td><td class="num"><strong>${fmtMoney(o.total)}</strong></td></tr>
-        ${o.delivered_on && o.left < o.total ? `<tr><td>Paid</td><td></td><td></td><td class="num pos">${fmtMoney(o.total - o.left)}</td></tr><tr><td><strong>Still to pay</strong></td><td></td><td></td><td class="num"><strong>${fmtMoney(o.left)}</strong></td></tr>` : ""}</tfoot></table></div>
-      ${o.note ? `<p><strong>Note:</strong> ${esc(o.note)}</p>` : ""}
-      <p class="muted small-print no-print">Entered by ${esc(o.created_by || "")}${o.delivered_by ? ` · delivery marked by ${esc(o.delivered_by)}` : ""}</p></div>`;
+    ${o.cancelled ? "" : `<div class="chips no-print doc-pick">${[["invoice", "Invoice"], ["delivery", "Delivery order"]].map(([k, l]) => `<button class="chip ${supply.doc === k ? "active" : ""}" data-supply="doc" data-id="${k}">${l}</button>`).join("")}</div>`}
+    ${supply.doc === "invoice" && !o.cancelled ? supplyInvoice(o, s) : supplyDelivery(o, s)}
+    <p class="muted small-print no-print">Entered by ${esc(o.created_by || "")}${o.delivered_by ? ` · delivery marked by ${esc(o.delivered_by)}` : ""}</p>`;
 }
+supplyActions.doc = (k) => ((supply.doc = k), route());
+// The page title becomes the suggested file name when saving as PDF.
+supplyActions.print = (name) => {
+  const old = document.title;
+  document.title = name;
+  window.addEventListener("afterprint", () => (document.title = old), { once: true });
+  window.print();
+};
+
+// Both papers are made from the order itself, so changing the order changes them too.
+const supplyInvoiceNo = (o) => o.no.replace("CS-", "INV-");
+// The cups can be sold by a different company from the cafe. Then the cafe's logo and address stay off the paper.
+function supplySeller() {
+  const c = state.settings;
+  const cafe = (c.legal_name ?? "Forsee Joy Sdn Bhd") || c.company_name || "";
+  return { name: c.invoice_name || cafe, address: c.invoice_address || (c.invoice_name ? "" : c.company_address), logo: !c.invoice_name || c.invoice_name === cafe };
+}
+function supplyPaper(o, s, { title, facts, label, foot = "", after = "" }) {
+  const c = state.settings;
+  const seller = supplySeller();
+  const lines = [c.invoice_reg_no && `Registration no: ${c.invoice_reg_no}`, seller.address, c.invoice_phone && `Contact: ${c.invoice_phone}`].filter(Boolean);
+  return `<div class="card supply-doc"><div class="po-head"><div>${seller.logo ? `<img class="brand-logo" src="logo.png" alt="${esc(c.company_name || "")}" />` : ""}
+        <strong class="doc-company ${seller.logo ? "" : "big"}">${esc(seller.name)}</strong>${lines.map((l) => `<div class="doc-line keep-lines">${esc(l)}</div>`).join("")}</div>
+      <div class="right"><h2>${title}</h2><dl class="doc-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div></div>
+    <p class="doc-to"><span class="muted">${label}</span><br><strong>${esc(s.name)}</strong>${s.contact ? `<br>${esc(s.contact)}` : ""}${s.address ? `<br>${esc(s.address)}` : ""}</p>
+    <div class="table-wrap supply-table"><table><thead><tr><th>Cup or lid</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr></thead>
+      <tbody>${o.lines.map((l) => `<tr><td>${esc(l.item_name)}</td><td class="num">${fmtNum(l.qty)}</td><td class="num">${fmtMoney(l.price)}</td><td class="num">${fmtMoney(l.qty * l.price)}</td></tr>`).join("")}</tbody>
+      <tfoot><tr><td><strong>Total</strong></td><td class="num"><strong>${fmtNum(cupsIn(o))}</strong></td><td></td><td class="num"><strong>${fmtMoney(o.total)}</strong></td></tr>${foot}</tfoot></table></div>
+    ${o.note ? `<p><strong>Note:</strong> ${esc(o.note)}</p>` : ""}${after}</div>`;
+}
+
+function supplyInvoice(o, s) {
+  const c = state.settings;
+  // Until delivery the last day to pay isn't known, so the invoice gives the shop's terms instead.
+  const payBy = o.pay_by ? fmtDate(o.pay_by) : s.terms_days ? `${s.terms_days} days after delivery` : "On delivery";
+  const missing = [[c.invoice_name, "company name"], [supplySeller().address, "address"], [c.invoice_phone, "contact"], [c.invoice_terms, "payment details"]].filter(([v]) => !v).map(([, l]) => l);
+  return `${missing.length ? `<p class="note no-print">Still to fill in for the invoice: ${missing.join(", ")}. ${can("settings.finance") ? `<a href="#/settings/invoice">Add in Settings</a>` : "The owner can add this in Settings."}</p>` : ""}
+    ${supplyPaper(o, s, {
+      title: "Invoice",
+      label: "Bill to",
+      facts: [["Invoice no", supplyInvoiceNo(o)], ["Date", fmtDate(o.order_date)], ["Order", o.no], ["Pay by", payBy]],
+      foot: o.delivered_on && o.left < o.total ? `<tr><td>Paid</td><td></td><td></td><td class="num pos">${fmtMoney(o.total - o.left)}</td></tr><tr><td><strong>Still to pay</strong></td><td></td><td></td><td class="num"><strong>${fmtMoney(o.left)}</strong></td></tr>` : "",
+      after: `${c.invoice_terms ? `<div class="doc-bank"><div class="keep-lines">${esc(c.invoice_terms)}</div><div class="muted">Please write ${esc(supplyInvoiceNo(o))} as the payment reference.</div></div>` : ""}
+        <p class="muted small-print">This invoice was produced by computer and needs no signature.</p>`,
+    })}`;
+}
+
+const supplyDelivery = (o, s) => supplyPaper(o, s, {
+  title: o.cancelled ? "Cancelled order" : "Delivery order",
+  label: "Deliver to",
+  facts: [["Order", o.no], ["Ordered", fmtDate(o.order_date)], o.delivered_on ? ["Delivered", fmtDate(o.delivered_on)] : ["Deliver by", fmtDate(o.due_date)]],
+  after: o.cancelled ? "" : `<div class="rel-sign">${["Delivered by", "Received by"].map((t) => `<div><span></span>${t}<br>Name:<br>Date:</div>`).join("")}</div>`,
+});
 
 supplyView("supplyshops", "Shops", (id) => {
   if (id) return supplyShopPage(supplyShop(id));

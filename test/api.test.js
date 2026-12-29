@@ -427,6 +427,8 @@ test("audit log records sensitive actions; switched-off users are locked out", a
   const settings = await call("PUT", "/settings", { token: adminToken, body: { company_name: "Cheevit Cheeva Test" } });
   assert.equal(settings.data.company_name, "Cheevit Cheeva Test");
   assert.equal((await call("PUT", "/settings", { token: staffToken, body: { company_name: "x" } })).status, 403);
+  const bank = "Test Bank\nForsee Joy Sdn Bhd\n123";
+  assert.equal((await call("PUT", "/settings", { token: adminToken, body: { invoice_terms: bank } })).data.invoice_terms, bank, "lines are kept");
 });
 
 // ---------- stage 2: purchasing ----------
@@ -1473,10 +1475,11 @@ test("roles: managers get no payment or salary figures inside the pages they can
 
   // Settings: pay and cash rules stay as they were.
   const was = (await call("GET", "/settings", { token: adminToken })).data;
-  const now = (await call("PUT", "/settings", { token: mgr, body: { cash_hold_limit: 1, min_wage_monthly: 1, po_approval_limit: 750 } })).data;
+  const now = (await call("PUT", "/settings", { token: mgr, body: { cash_hold_limit: 1, min_wage_monthly: 1, invoice_terms: "Other account", po_approval_limit: 750 } })).data;
   assert.equal(now.po_approval_limit, 750);
   assert.equal(now.cash_hold_limit, was.cash_hold_limit);
   assert.equal(now.min_wage_monthly, was.min_wage_monthly);
+  assert.equal(now.invoice_terms, was.invoice_terms, "the account shops pay into is the owner's to change");
 });
 
 test("roles: a manager can't make or change manager and owner logins", async () => {
