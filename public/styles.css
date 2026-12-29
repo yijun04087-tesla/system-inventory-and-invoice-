@@ -719,20 +719,20 @@ label.cup-line:last-child { border-bottom: 0; }
 .cup-line input { width: 92px; text-align: right; }
 .cup-line .sub { display: block; }
 /* The invoice and delivery order look like the A4 page they print on, with the terms at the bottom. */
-.supply-doc { --doc: #1d4ed8; max-width: 800px; min-height: 1080px; padding: 44px 48px; display: flex; flex-direction: column; font-size: 15px; color: #18181b; }
+.supply-doc { --doc: #000; max-width: 800px; min-height: 1080px; padding: 44px 48px; display: flex; flex-direction: column; font-size: 15px; color: #18181b; }
 .doc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; padding-bottom: 18px; border-bottom: 3px solid var(--doc); }
-.doc-head h2 { margin: 0; color: var(--doc); font-size: 32px; line-height: 1.1; letter-spacing: -.01em; white-space: nowrap; }
-.doc-company { display: block; color: var(--doc); margin-bottom: 6px; font-size: 22px; line-height: 1.2; }
+.doc-head h2 { margin: 0; font-weight: 800; color: var(--doc); font-size: 32px; line-height: 1.1; letter-spacing: -.01em; white-space: nowrap; }
+.doc-company { display: block; font-weight: 800; color: var(--doc); margin-bottom: 6px; font-size: 22px; line-height: 1.2; }
 .doc-head .brand-logo { margin-bottom: 10px; }
 .doc-info { display: flex; justify-content: space-between; align-items: flex-start; gap: 32px; margin: 24px 0 28px; }
-.doc-label { margin-bottom: 4px; font-size: 13px; font-weight: 600; color: var(--doc); }
+.doc-label { margin-bottom: 4px; font-size: 13px; font-weight: 700; color: var(--doc); }
 .doc-shop { display: block; font-size: 18px; }
 .doc-facts { display: grid; grid-template-columns: auto auto; gap: 4px 20px; margin: 0; flex: none; }
 .doc-facts dt { color: #52525b; }
 .doc-facts dd { margin: 0; font-weight: 600; text-align: right; }
 .doc-facts dt, .doc-facts dd { white-space: nowrap; }
 .doc-table { width: 100%; border-collapse: collapse; }
-.doc-table th { padding: 10px 8px; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--doc); background: #eff4ff; border-bottom: 2px solid var(--doc); }
+.doc-table th { padding: 10px 8px; font-size: 14px; font-weight: 700; letter-spacing: 0; text-transform: none; color: var(--doc); background: #f1f1f2; border-bottom: 2px solid var(--doc); }
 .doc-table td { padding: 12px 8px; font-size: 16px; border-bottom: 1px solid #d4d4d8; }
 .doc-table tr { break-inside: avoid; }
 .doc-totals { align-self: flex-end; min-width: 300px; margin: 16px 0 24px; break-inside: avoid; }
