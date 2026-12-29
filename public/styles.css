@@ -718,16 +718,33 @@ label.cup-line { display: flex; align-items: center; justify-content: space-betw
 label.cup-line:last-child { border-bottom: 0; }
 .cup-line input { width: 92px; text-align: right; }
 .cup-line .sub { display: block; }
-.supply-doc { max-width: 760px; }
-.doc-company { display: block; margin-top: 8px; }
-.doc-company.big { margin: 0 0 4px; font-size: 1.3rem; }
-.doc-line { color: var(--muted); font-size: .85rem; }
-.doc-pick { margin-bottom: 12px; }
-.doc-facts { display: grid; grid-template-columns: auto auto; gap: 2px 14px; margin: 8px 0 0; justify-content: end; font-size: .9rem; }
-.doc-facts dt { color: var(--muted); }
-.doc-facts dd { margin: 0; font-weight: 600; }
+/* The invoice and delivery order look like the A4 page they print on, with the terms at the bottom. */
+.supply-doc { max-width: 800px; min-height: 1080px; padding: 44px 48px; display: flex; flex-direction: column; font-size: 15px; color: #18181b; }
+.doc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; padding-bottom: 18px; border-bottom: 3px solid #18181b; }
+.doc-head h2 { margin: 0; font-size: 32px; line-height: 1.1; letter-spacing: -.01em; white-space: nowrap; }
+.doc-company { display: block; margin-bottom: 6px; font-size: 22px; line-height: 1.2; }
+.doc-head .brand-logo { margin-bottom: 10px; }
+.doc-info { display: flex; justify-content: space-between; align-items: flex-start; gap: 32px; margin: 24px 0 28px; }
+.doc-label { margin-bottom: 4px; font-size: 13px; font-weight: 600; color: #52525b; }
+.doc-shop { display: block; font-size: 18px; }
+.doc-facts { display: grid; grid-template-columns: auto auto; gap: 4px 20px; margin: 0; flex: none; }
+.doc-facts dt { color: #52525b; }
+.doc-facts dd { margin: 0; font-weight: 600; text-align: right; }
 .doc-facts dt, .doc-facts dd { white-space: nowrap; }
-.doc-bank { margin: 16px 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; font-size: .92rem; break-inside: avoid; }
+.doc-table { width: 100%; border-collapse: collapse; }
+.doc-table th { padding: 10px 8px; font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; color: #18181b; background: #f4f4f5; border-bottom: 2px solid #18181b; }
+.doc-table td { padding: 12px 8px; font-size: 16px; border-bottom: 1px solid #d4d4d8; }
+.doc-table tr { break-inside: avoid; }
+.doc-totals { align-self: flex-end; min-width: 300px; margin: 16px 0 24px; break-inside: avoid; }
+.doc-totals div { display: flex; justify-content: space-between; align-items: baseline; gap: 32px; padding: 5px 8px; }
+.doc-totals dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.doc-totals .main { margin-top: 6px; padding: 12px 8px; border-top: 2px solid #18181b; border-bottom: 2px solid #18181b; font-size: 21px; font-weight: 700; }
+.doc-totals .main dd { font-weight: 700; }
+.doc-bottom { margin-top: auto; break-inside: avoid; }
+.doc-bottom > .doc-label { padding-top: 14px; border-top: 1px solid #a1a1aa; }
+.doc-bottom p { margin: 8px 0 0; }
+.doc-bottom .doc-fine { font-size: 13px; color: #52525b; }
+.doc-pick { margin-bottom: 12px; }
 .keep-lines { white-space: pre-wrap; }
 .supply-doc + .small-print { margin-top: 10px; }
 .facts.wide { grid-template-columns: 1fr auto; }
@@ -739,15 +756,22 @@ label.cup-line:last-child { border-bottom: 0; }
   .money-cards.three > :first-child { grid-column: 1 / -1; }
   .supply-table th, .supply-table td { padding: 9px 8px; }
   .supply-table .link + .sub { white-space: nowrap; }
-  .supply-doc { padding: 16px 12px; }
 }
 /* Screen only: an A4 page is narrow enough to count as a phone. */
 @media screen and (max-width: 600px) {
-  .supply-doc .po-head { flex-wrap: wrap; }
-  .supply-doc .po-head .right { flex: 1 0 100%; text-align: left; }
-  .doc-facts { justify-content: start; }
+  .supply-doc { min-height: 0; padding: 20px 14px; font-size: 14px; }
+  .doc-head, .doc-info { flex-direction: column; gap: 16px; }
+  .doc-head { flex-direction: column-reverse; }
+  .doc-facts dd { text-align: left; }
+  .doc-table th, .doc-table td { padding: 10px 4px; font-size: 14px; }
+  .doc-totals { align-self: stretch; }
 }
-@media print { .supply-doc { max-width: none; box-shadow: none; } }
+@media print {
+  /* One page high, less a little so that rounding never starts an empty second page. */
+  .supply-doc { max-width: none; min-height: calc(100vh - 4mm); padding: 0; box-shadow: none; font-size: 11pt; }
+  .doc-table th { font-size: 10.5pt; padding: 8px 6px; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .doc-table td { font-size: 12pt; padding: 10px 6px; }
+}
 
 /* Recipes: pick from the stock list, one block per ingredient, running cost */
 .ing-field { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
