@@ -720,6 +720,7 @@ label.cup-line:last-child { border-bottom: 0; }
 .cup-line .sub { display: block; }
 .supply-doc { max-width: 760px; }
 .doc-company { display: block; margin-top: 8px; }
+.doc-company.big { margin: 0 0 4px; font-size: 1.3rem; }
 .doc-line { color: var(--muted); font-size: .85rem; }
 .doc-pick { margin-bottom: 12px; }
 .doc-facts { display: grid; grid-template-columns: auto auto; gap: 2px 14px; margin: 8px 0 0; justify-content: end; font-size: .9rem; }
@@ -727,7 +728,7 @@ label.cup-line:last-child { border-bottom: 0; }
 .doc-facts dd { margin: 0; font-weight: 600; }
 .doc-facts dt, .doc-facts dd { white-space: nowrap; }
 .doc-bank { margin: 16px 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; font-size: .92rem; break-inside: avoid; }
-.pre-line { white-space: pre-line; }
+.keep-lines { white-space: pre-wrap; }
 .supply-doc + .small-print { margin-top: 10px; }
 .facts.wide { grid-template-columns: 1fr auto; }
 .table-wrap + .hint { margin-top: 10px; }

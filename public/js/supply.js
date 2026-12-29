@@ -308,12 +308,18 @@ supplyActions.print = (name) => {
 
 // Both papers are made from the order itself, so changing the order changes them too.
 const supplyInvoiceNo = (o) => o.no.replace("CS-", "INV-");
-const legalName = () => (state.settings.legal_name ?? "Forsee Joy Sdn Bhd") || state.settings.company_name || "";
+// The cups can be sold by a different company from the cafe. Then the cafe's logo and address stay off the paper.
+function supplySeller() {
+  const c = state.settings;
+  const cafe = (c.legal_name ?? "Forsee Joy Sdn Bhd") || c.company_name || "";
+  return { name: c.invoice_name || cafe, address: c.invoice_address || (c.invoice_name ? "" : c.company_address), logo: !c.invoice_name || c.invoice_name === cafe };
+}
 function supplyPaper(o, s, { title, facts, label, foot = "", after = "" }) {
   const c = state.settings;
-  const lines = [c.invoice_reg_no && `Registration no: ${c.invoice_reg_no}`, c.company_address, c.invoice_phone].filter(Boolean);
-  return `<div class="card supply-doc"><div class="po-head"><div><img class="brand-logo" src="logo.png" alt="${esc(c.company_name || "")}" />
-        <strong class="doc-company">${esc(legalName())}</strong>${lines.map((l) => `<div class="doc-line">${esc(l)}</div>`).join("")}</div>
+  const seller = supplySeller();
+  const lines = [c.invoice_reg_no && `Registration no: ${c.invoice_reg_no}`, seller.address, c.invoice_phone && `Contact: ${c.invoice_phone}`].filter(Boolean);
+  return `<div class="card supply-doc"><div class="po-head"><div>${seller.logo ? `<img class="brand-logo" src="logo.png" alt="${esc(c.company_name || "")}" />` : ""}
+        <strong class="doc-company ${seller.logo ? "" : "big"}">${esc(seller.name)}</strong>${lines.map((l) => `<div class="doc-line keep-lines">${esc(l)}</div>`).join("")}</div>
       <div class="right"><h2>${title}</h2><dl class="doc-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div></div>
     <p class="doc-to"><span class="muted">${label}</span><br><strong>${esc(s.name)}</strong>${s.contact ? `<br>${esc(s.contact)}` : ""}${s.address ? `<br>${esc(s.address)}` : ""}</p>
     <div class="table-wrap supply-table"><table><thead><tr><th>Cup or lid</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr></thead>
@@ -323,17 +329,17 @@ function supplyPaper(o, s, { title, facts, label, foot = "", after = "" }) {
 }
 
 function supplyInvoice(o, s) {
-  const bank = state.settings.invoice_bank;
+  const c = state.settings;
   // Until delivery the last day to pay isn't known, so the invoice gives the shop's terms instead.
   const payBy = o.pay_by ? fmtDate(o.pay_by) : s.terms_days ? `${s.terms_days} days after delivery` : "On delivery";
-  const missing = [[state.settings.invoice_reg_no, "registration number"], [state.settings.company_address, "address"], [state.settings.invoice_phone, "phone"], [bank, "bank account"]].filter(([v]) => !v).map(([, l]) => l);
-  return `${missing.length ? `<p class="note no-print">Not on the invoice yet: your ${missing.join(", ")}. ${can("settings.finance") ? `<a href="#/settings/${missing.join() === "address" ? "general" : "invoice"}">Add in Settings</a>` : "The owner can add this in Settings."}</p>` : ""}
+  const missing = [[c.invoice_name, "company name"], [supplySeller().address, "address"], [c.invoice_phone, "contact"], [c.invoice_terms, "payment details"]].filter(([v]) => !v).map(([, l]) => l);
+  return `${missing.length ? `<p class="note no-print">Still to fill in for the invoice: ${missing.join(", ")}. ${can("settings.finance") ? `<a href="#/settings/invoice">Add in Settings</a>` : "The owner can add this in Settings."}</p>` : ""}
     ${supplyPaper(o, s, {
       title: "Invoice",
       label: "Bill to",
       facts: [["Invoice no", supplyInvoiceNo(o)], ["Date", fmtDate(o.order_date)], ["Order", o.no], ["Pay by", payBy]],
       foot: o.delivered_on && o.left < o.total ? `<tr><td>Paid</td><td></td><td></td><td class="num pos">${fmtMoney(o.total - o.left)}</td></tr><tr><td><strong>Still to pay</strong></td><td></td><td></td><td class="num"><strong>${fmtMoney(o.left)}</strong></td></tr>` : "",
-      after: `${bank ? `<div class="doc-bank"><strong>Pay to</strong><div class="pre-line">${esc(bank)}</div><div class="muted">Please write ${esc(supplyInvoiceNo(o))} as the payment reference.</div></div>` : ""}
+      after: `${c.invoice_terms ? `<div class="doc-bank"><div class="keep-lines">${esc(c.invoice_terms)}</div><div class="muted">Please write ${esc(supplyInvoiceNo(o))} as the payment reference.</div></div>` : ""}
         <p class="muted small-print">This invoice was produced by computer and needs no signature.</p>`,
     })}`;
 }

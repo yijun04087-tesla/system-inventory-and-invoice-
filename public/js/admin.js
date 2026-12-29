@@ -138,6 +138,7 @@ const setField = (labelText, input, hint) => `<label class="field"><span class="
 const numIn = (name, value, { min = 0, step = 1, max, prefix, suffix } = {}) =>
   `<span class="affix">${prefix ? `<span class="pre">${prefix}</span>` : ""}<input name="${name}" type="number" min="${min}" ${max ? `max="${max}"` : ""} step="${step}" value="${esc(value)}" />${suffix ? `<span class="suf">${suffix}</span>` : ""}</span>`;
 const textIn = (name, value, placeholder = "") => `<input name="${name}" value="${esc(value || "")}" placeholder="${esc(placeholder)}" />`;
+const areaIn = (name, value, rows = 3) => `<textarea name="${name}" rows="${rows}">${esc(value || "")}</textarea>`;
 
 registerView("settings", {
   title: "Settings",
@@ -148,7 +149,7 @@ registerView("settings", {
   async load(main, [tab]) {
     if (tab && SETTINGS_SECTIONS.some(([k]) => k === tab)) settingsTab.tab = tab;
     const s = await api("/settings");
-    // Pay rules, cash flow settings and our bank account are the owner's.
+    // Pay rules, cash flow settings and the cup invoice details are the owner's.
     const sections = SETTINGS_SECTIONS.filter(([k]) => can("settings.finance") || !["staff", "cash", "invoice"].includes(k));
     if (!sections.some(([k]) => k === settingsTab.tab)) settingsTab.tab = "general";
     const w = s.eotm_weights || {};
@@ -161,7 +162,7 @@ registerView("settings", {
         ${section("general", "Business details", "Shown on the login screen, payslips and printed documents.", `
           ${setField("Business name", textIn("company_name", s.company_name, "Cheevit Cheeva"))}
           ${setField("Company name", textIn("legal_name", s.legal_name ?? "Forsee Joy Sdn Bhd", "e.g. Forsee Joy Sdn Bhd"), "Shown under the business name. Leave empty to hide it.")}
-          ${setField("Business address", textIn("company_address", s.company_address, "Street, city, postcode"), "Printed on payslips and cup invoices.")}`)}
+          ${setField("Business address", textIn("company_address", s.company_address, "Street, city, postcode"), "Printed on payslips.")}`)}
         ${section("stock", "Stock & buying", "When the app should warn you or ask a manager to approve.", `
           ${setField("Stock count difference to flag", numIn("count_variance_value_limit", s.count_variance_value_limit ?? 50, { prefix: "RM" }), "A count line that is off by more than this is highlighted for the manager.")}
           ${setField("Invoice price change to flag", numIn("invoice_price_variance_pct", s.invoice_price_variance_pct ?? 10, { suffix: "%" }), "Warn when a supplier charges more (or less) than last time by this much.")}
@@ -203,10 +204,12 @@ registerView("settings", {
             <div><h3>Money in from</h3>${listEditor("cash_in_categories", s.cash_in_categories || [], "e.g. Cash sales")}</div>
             <div><h3>Money out for</h3>${listEditor("cash_out_categories", s.cash_out_categories || [], "e.g. Gas")}</div>
           </div>`)}
-        ${section("invoice", "Cup invoices", "Printed on the invoices you give to the shops that buy cups. The company name and address come from Business.", `
-          ${setField("Company registration no", textIn("invoice_reg_no", s.invoice_reg_no))}
-          ${setField("Phone or email", textIn("invoice_phone", s.invoice_phone))}
-          ${setField("Bank account to pay into", `<textarea name="invoice_bank" rows="3" placeholder="Bank name&#10;Account name&#10;Account number">${esc(s.invoice_bank || "")}</textarea>`)}`)}
+        ${section("invoice", "Cup invoices", "The company that sells the cups. Printed on the invoices and delivery orders for the shops.", `
+          ${setField("Company name", textIn("invoice_name", s.invoice_name), "Can be a different company from the cafe. Leave empty to use the cafe's name and address.")}
+          ${setField("Registration no (optional)", textIn("invoice_reg_no", s.invoice_reg_no))}
+          ${setField("Address", areaIn("invoice_address", s.invoice_address), "Start a new line for a second address.")}
+          ${setField("Contact", textIn("invoice_phone", s.invoice_phone, "Phone or email"))}
+          ${setField("Payment details and terms", areaIn("invoice_terms", s.invoice_terms, 5), "Printed at the bottom of the invoice, as you type it. Include the bank and account number.")}`)}
         ${section("lists", "Lists", "The choices shown in drop-down menus around the app.", `
           <div class="grid2">
             <div><h3>Expense categories</h3><p class="hint">Used when entering invoices and expenses.</p>${listEditor("expense_categories", s.expense_categories || [], "e.g. Utilities")}</div>
@@ -254,7 +257,9 @@ registerView("settings", {
             company_address: f.company_address.value,
             invoice_reg_no: f.invoice_reg_no?.value,
             invoice_phone: f.invoice_phone?.value,
-            invoice_bank: f.invoice_bank?.value,
+            invoice_name: f.invoice_name?.value,
+            invoice_address: f.invoice_address?.value,
+            invoice_terms: f.invoice_terms?.value,
             employer_epf_no: f.employer_epf_no?.value,
             employer_socso_no: f.employer_socso_no?.value,
             employer_tax_no: f.employer_tax_no?.value,

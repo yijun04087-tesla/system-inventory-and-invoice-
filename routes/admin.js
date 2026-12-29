@@ -115,7 +115,9 @@ const EDITABLE = {
   company_address: (v) => text(v),
   invoice_reg_no: (v) => text(v),
   invoice_phone: (v) => text(v),
-  invoice_bank: (v) => text(v),
+  invoice_name: (v) => text(v),
+  invoice_address: (v) => text(v),
+  invoice_terms: (v) => text(v),
   employer_epf_no: (v) => text(v),
   employer_socso_no: (v) => text(v),
   employer_tax_no: (v) => text(v),
@@ -136,8 +138,8 @@ const EDITABLE = {
   loyalty_tiers: (v) => (Array.isArray(v) ? v.map((t) => ({ name: text(t.name), min: Math.max(0, Number(t.min) || 0) })).filter((t) => t.name) : undefined),
 };
 
-// Pay rules, employer numbers, cash flow settings and the account shops pay into belong to the owner.
-const FINANCE_SETTINGS = ["invoice_reg_no", "invoice_phone", "invoice_bank", "cash_in_categories", "cash_out_categories", "cash_hold_limit", "cash_bankin_step", "employer_epf_no", "employer_socso_no",
+// Pay rules, employer numbers, cash flow settings and the cup invoice details belong to the owner.
+const FINANCE_SETTINGS = ["invoice_reg_no", "invoice_phone", "invoice_name", "invoice_address", "invoice_terms", "cash_in_categories", "cash_out_categories", "cash_hold_limit", "cash_bankin_step", "employer_epf_no", "employer_socso_no",
   "employer_tax_no", "min_wage_monthly", "min_wage_hourly", "max_ot_hours_month"];
 
 router.put("/settings", requirePerm("settings.edit"), async (req, res) => {
