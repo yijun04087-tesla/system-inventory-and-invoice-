@@ -314,18 +314,21 @@ function supplySeller() {
   const cafe = (c.legal_name ?? "Forsee Joy Sdn Bhd") || c.company_name || "";
   return { name: c.invoice_name || cafe, address: c.invoice_address || (c.invoice_name ? "" : c.company_address), logo: !c.invoice_name || c.invoice_name === cafe };
 }
-function supplyPaper(o, s, { title, facts, label, foot = "", after = "" }) {
+function supplyPaper(o, s, { title, facts, label, totals, bottom = "" }) {
   const c = state.settings;
   const seller = supplySeller();
   const lines = [c.invoice_reg_no && `Registration no: ${c.invoice_reg_no}`, seller.address, c.invoice_phone && `Contact: ${c.invoice_phone}`].filter(Boolean);
-  return `<div class="card supply-doc"><div class="po-head"><div>${seller.logo ? `<img class="brand-logo" src="logo.png" alt="${esc(c.company_name || "")}" />` : ""}
-        <strong class="doc-company ${seller.logo ? "" : "big"}">${esc(seller.name)}</strong>${lines.map((l) => `<div class="doc-line keep-lines">${esc(l)}</div>`).join("")}</div>
-      <div class="right"><h2>${title}</h2><dl class="doc-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div></div>
-    <p class="doc-to"><span class="muted">${label}</span><br><strong>${esc(s.name)}</strong>${s.contact ? `<br>${esc(s.contact)}` : ""}${s.address ? `<br>${esc(s.address)}` : ""}</p>
-    <div class="table-wrap supply-table"><table><thead><tr><th>Cup or lid</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr></thead>
-      <tbody>${o.lines.map((l) => `<tr><td>${esc(l.item_name)}</td><td class="num">${fmtNum(l.qty)}</td><td class="num">${fmtMoney(l.price)}</td><td class="num">${fmtMoney(l.qty * l.price)}</td></tr>`).join("")}</tbody>
-      <tfoot><tr><td><strong>Total</strong></td><td class="num"><strong>${fmtNum(cupsIn(o))}</strong></td><td></td><td class="num"><strong>${fmtMoney(o.total)}</strong></td></tr>${foot}</tfoot></table></div>
-    ${o.note ? `<p><strong>Note:</strong> ${esc(o.note)}</p>` : ""}${after}</div>`;
+  return `<div class="card supply-doc">
+    <header class="doc-head"><div>${seller.logo ? `<img class="brand-logo" src="logo.png" alt="${esc(c.company_name || "")}" />` : ""}
+        <strong class="doc-company">${esc(seller.name)}</strong>${lines.map((l) => `<div class="keep-lines">${esc(l)}</div>`).join("")}</div>
+      <h2>${title}</h2></header>
+    <section class="doc-info"><div><div class="doc-label">${label}</div><strong class="doc-shop">${esc(s.name)}</strong>${[s.contact, s.address].filter(Boolean).map((l) => `<div>${esc(l)}</div>`).join("")}</div>
+      <dl class="doc-facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></section>
+    <table class="doc-table"><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Amount</th></tr></thead>
+      <tbody>${o.lines.map((l) => `<tr><td>${esc(l.item_name)}</td><td class="num">${fmtNum(l.qty)}</td><td class="num">${fmtMoney(l.price)}</td><td class="num">${fmtMoney(l.qty * l.price)}</td></tr>`).join("")}</tbody></table>
+    <dl class="doc-totals">${totals.map(([k, v], n) => `<div class="${n === totals.length - 1 ? "main" : ""}"><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
+    ${o.note ? `<p><strong>Note:</strong> ${esc(o.note)}</p>` : ""}
+    <footer class="doc-bottom">${bottom}</footer></div>`;
 }
 
 function supplyInvoice(o, s) {
@@ -338,9 +341,10 @@ function supplyInvoice(o, s) {
       title: "Invoice",
       label: "Bill to",
       facts: [["Invoice no", supplyInvoiceNo(o)], ["Date", fmtDate(o.order_date)], ["Order", o.no], ["Pay by", payBy]],
-      foot: o.delivered_on && o.left < o.total ? `<tr><td>Paid</td><td></td><td></td><td class="num pos">${fmtMoney(o.total - o.left)}</td></tr><tr><td><strong>Still to pay</strong></td><td></td><td></td><td class="num"><strong>${fmtMoney(o.left)}</strong></td></tr>` : "",
-      after: `${c.invoice_terms ? `<div class="doc-bank"><div class="keep-lines">${esc(c.invoice_terms)}</div><div class="muted">Please write ${esc(supplyInvoiceNo(o))} as the payment reference.</div></div>` : ""}
-        <p class="muted small-print">This invoice was produced by computer and needs no signature.</p>`,
+      totals: [["Total quantity", fmtNum(cupsIn(o))],
+        ...(o.delivered_on && o.left < o.total ? [["Total", fmtMoney(o.total)], ["Paid", fmtMoney(o.total - o.left)], ["Still to pay", fmtMoney(o.left)]] : [["Total to pay", fmtMoney(o.total)]])],
+      bottom: `${c.invoice_terms ? `<div class="doc-label">Payment and terms</div><div class="keep-lines">${esc(c.invoice_terms)}</div><p>Please write <strong>${esc(supplyInvoiceNo(o))}</strong> as the payment reference.</p>` : ""}
+        <p class="doc-fine">This invoice was produced by computer and needs no signature.</p>`,
     })}`;
 }
 
@@ -348,7 +352,8 @@ const supplyDelivery = (o, s) => supplyPaper(o, s, {
   title: o.cancelled ? "Cancelled order" : "Delivery order",
   label: "Deliver to",
   facts: [["Order", o.no], ["Ordered", fmtDate(o.order_date)], o.delivered_on ? ["Delivered", fmtDate(o.delivered_on)] : ["Deliver by", fmtDate(o.due_date)]],
-  after: o.cancelled ? "" : `<div class="rel-sign">${["Delivered by", "Received by"].map((t) => `<div><span></span>${t}<br>Name:<br>Date:</div>`).join("")}</div>`,
+  totals: [["Total quantity", fmtNum(cupsIn(o))], ["Total", fmtMoney(o.total)]],
+  bottom: o.cancelled ? "" : `<div class="rel-sign">${["Delivered by", "Received by"].map((t) => `<div><span></span>${t}<br>Name:<br>Date:</div>`).join("")}</div>`,
 });
 
 supplyView("supplyshops", "Shops", (id) => {
