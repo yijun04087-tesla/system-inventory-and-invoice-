@@ -210,15 +210,16 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: status >= 500 ? "Something went wrong on the server" : err.message });
 });
 
+// Keep serving even if the update fails, so the existing app stays reachable.
+const updateDatabase = () => migrate().catch((err) => console.error("Database update failed:", err.message));
+
 if (require.main === module) {
-  migrate()
-    .catch((err) => {
-      // Keep serving even if the update fails, so the existing app stays reachable.
-      console.error("Database update failed:", err.message);
-    })
-    .finally(() => {
-      app.listen(PORT, () => console.log(`Cafe management system running on http://localhost:${PORT}`));
-    });
+  updateDatabase().finally(() => {
+    app.listen(PORT, () => console.log(`Cafe management system running on http://localhost:${PORT}`));
+  });
+} else if (process.env.AUTO_MIGRATE !== "off") {
+  // Some hosts (Hostinger) load this file from their own starter instead of running it.
+  updateDatabase();
 }
 
 module.exports = app;
