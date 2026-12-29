@@ -197,12 +197,12 @@ registerView("settings", {
           <h3>Tiers</h3>
           <p class="hint">A member reaches a tier once they have earned this many points in total.</p>
           ${tierEditor(s.loyalty_tiers || [])}`)}
-        ${section("cash", "Cash flow", "When to warn about cash, and the choices for money in and money out.", `
+        ${section("cash", "Cash flow", "When to warn about cash, and the choices for money in and petty cash.", `
           ${setField("Most cash to keep on hand", numIn("cash_hold_limit", s.cash_hold_limit ?? 2000, { prefix: "RM" }), "Cash above this (in all cash accounts together) is flagged so it gets banked in. 0 turns the warning off.")}
           ${setField("Bank in round amounts of", numIn("cash_bankin_step", s.cash_bankin_step ?? 10, { prefix: "RM", step: 1, min: 1 }), "Bank-ins are suggested in steps of this amount (e.g. 100, 110, 120). Whatever is left over stays in the drawer for the next bank-in. The float is set on each cash account.")}
           <div class="grid2">
             <div><h3>Money in from</h3>${listEditor("cash_in_categories", s.cash_in_categories || [], "e.g. Cash sales")}</div>
-            <div><h3>Money out for</h3>${listEditor("cash_out_categories", s.cash_out_categories || [], "e.g. Gas")}</div>
+            <div><h3>Petty cash used for</h3>${listEditor("cash_out_categories", s.cash_out_categories || [], "e.g. Gas")}</div>
           </div>`)}
         ${section("invoice", "Cup invoices", "The company that sells the cups. Printed on the invoices and delivery orders for the shops.", `
           ${setField("Company name", textIn("invoice_name", s.invoice_name), "Can be a different company from the cafe. Leave empty to use the cafe's name and address.")}
