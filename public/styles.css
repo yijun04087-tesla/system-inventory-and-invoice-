@@ -773,9 +773,28 @@ label.cup-line:last-child { border-bottom: 0; }
   .ing-table td[data-per] { align-self: center; }
 }
 
+/* Payment release report */
+.release-doc { max-width: 860px; margin-top: 12px; }
+.release-doc td { vertical-align: top; }
+.release-doc .sub.warn { color: var(--warn); }
+.rel-bank { margin: 2px 0 6px; white-space: pre-line; }
+.rel-inv { display: flex; justify-content: space-between; gap: 12px; }
+.rel-sign { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 56px; }
+.rel-sign span { display: block; border-top: 1px solid var(--text); margin-bottom: 4px; }
+.rel-inv .num, .release-doc td.num { white-space: nowrap; }
+.release-doc + .hint { margin-top: 10px; }
+@media screen and (max-width: 640px) {
+  .release-doc thead, .release-doc tfoot td:nth-child(odd) { display: none; }
+  .release-doc tr { display: grid; grid-template-columns: auto 1fr auto; border-bottom: 1px solid var(--border); }
+  .release-doc td { border: 0; }
+  .release-doc tbody td:nth-child(3) { grid-row: 2; grid-column: 1 / -1; padding-top: 0; }
+  .release-doc tfoot tr { grid-template-columns: 1fr auto; }
+}
+@media print { .release-doc { max-width: none; margin: 0; } .release-doc tr, .rel-sign { break-inside: avoid; } }
+
 /* Invoices: tick several and approve or pay them together */
-.pick { display: inline-flex; padding: 8px; margin: -8px; cursor: pointer; }
-.pick input, .bulk-list input { width: 18px; height: 18px; flex: none; }
+#inv-table .pick { display: inline-flex; padding: 8px; margin: -8px; cursor: pointer; }
+#inv-table .pick input, .bulk-list input { width: 18px; height: 18px; flex: none; }
 .bulk-bar {
   position: sticky; bottom: 12px; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px;
   padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 6px 20px rgba(16,24,40,.12);

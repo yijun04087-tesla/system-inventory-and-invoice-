@@ -26,8 +26,9 @@ registerView("invoices", {
   nav: true,
   order: 4,
   perm: "invoices.view",
-  async load(main, [id]) {
+  async load(main, [id, ids]) {
     if (id === "new") return loadUpload(main);
+    if (id === "release" && can("payments.view")) return loadPaymentRelease(main, ids);
     if (id) return loadInvoiceReview(main, Number(id));
     return loadInvoiceList(main);
   },
@@ -130,9 +131,12 @@ function setupBulkBar(rows, reload) {
     all.checked = chosen.length === picks.length;
     all.indeterminate = chosen.length > 0 && !all.checked;
     bar.hidden = !chosen.length;
-    bar.innerHTML = `<strong>${chosen.length} selected</strong><button class="btn ghost small" data-b="clear">Clear</button><span class="spacer"></span>
+    // What is still to pay on approved invoices, and the full total on ones not approved yet.
+    const amount = sumOwed(toApprove, "total") + sumOwed(toPay, "balance");
+    bar.innerHTML = `<strong>${chosen.length} selected · ${fmtMoney(amount)}</strong><button class="btn ghost small" data-b="clear">Clear</button><span class="spacer"></span>
       ${toApprove.length ? `<button class="btn primary" data-b="approve">Approve ${toApprove.length}</button>` : ""}
-      ${toPay.length ? `<button class="btn primary" data-b="pay">Mark ${toPay.length} paid</button>` : ""}`;
+      ${toPay.length ? `<a class="btn" href="#/invoices/release/${toPay.map((v) => v.id).join(",")}">Payment release report</a>
+      <button class="btn primary" data-b="pay">Mark ${toPay.length} paid</button>` : ""}`;
     $("[data-b=clear]", bar).addEventListener("click", () => {
       picks.forEach((p) => (p.checked = false));
       refresh();
@@ -145,6 +149,83 @@ function setupBulkBar(rows, reload) {
     picks.forEach((p) => (p.checked = all.checked));
     refresh();
   });
+}
+
+// ---------- payment release report (a page to print or save as PDF for the bank) ----------
+
+// One payment per supplier, with the invoices it covers. Invoices typed without choosing a supplier are matched by name.
+function groupByPayee(invoices, suppliers) {
+  const key = (name) => (name || "").trim().toLowerCase();
+  const payees = new Map();
+  for (const v of invoices) {
+    const supplier = suppliers.find((s) => s.id === v.supplier_id) || suppliers.find((s) => key(s.name) === key(v.supplier_name));
+    const k = supplier ? `s${supplier.id}` : `n${key(v.supplier_name)}`;
+    if (!payees.has(k)) payees.set(k, { supplier, name: supplier?.name || v.supplier_name || "No supplier", invoices: [] });
+    payees.get(k).invoices.push(v);
+  }
+  return [...payees.values()]
+    .map((p) => ({ ...p, amount: sumOwed(p.invoices, "balance") }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function loadPaymentRelease(main, idList) {
+  const ids = [...new Set((idList || "").split(",").map(Number).filter(Boolean))];
+  const found = [];
+  const [suppliers] = await Promise.all([
+    api("/suppliers"),
+    (async () => {
+      for (let i = 0; i < ids.length; i += 5) found.push(...(await Promise.all(ids.slice(i, i + 5).map((id) => api(`/invoices/${id}`)))));
+    })(),
+  ]);
+  const due = found.filter((v) => v.status === "posted" && v.balance > 0);
+  const back = `<a href="#/invoices" class="btn ghost small">← Invoices</a>`;
+  if (!due.length) {
+    main.innerHTML = `<div class="page-head">${back}<h1>Payment release</h1></div><p class="empty">Nothing left to pay on these invoices.</p>`;
+    return;
+  }
+  const payees = groupByPayee(due, suppliers);
+  // The bank can't pay a zero or negative amount, so suppliers whose credit covers everything are left out.
+  const pay = payees.filter((p) => p.amount > 0.004);
+  const covered = payees.filter((p) => p.amount <= 0.004);
+  const total = pay.reduce((s, p) => s + p.amount, 0);
+  const noBank = pay.filter((p) => !p.supplier?.bank_details);
+  const notes = [
+    found.length > due.length ? `${found.length - due.length} of the invoices you chose ${found.length - due.length === 1 ? "is" : "are"} already paid or not approved, so not included.` : "",
+    ...covered.map((p) => `${p.name} is left out because credit notes cover the whole amount.`),
+    noBank.length ? `No bank details saved for ${noBank.map((p) => p.name).join(", ")}. The report leaves a line to write them in.` : "",
+  ].filter(Boolean);
+  const invoiceLine = (v) => `<div class="rel-inv"><span>${v.kind === "credit_note" ? "Credit note " : ""}${esc(v.invoice_no || "#" + v.id)}<span class="muted"> · ${fmtDate(v.invoice_date)}${v.paid > 0 ? " · rest of part payment" : ""}</span></span><span class="num">${v.kind === "credit_note" ? "−" : ""}${fmtMoney(v.balance)}</span></div>`;
+  main.innerHTML = `<div class="page-head no-print">${back}<h1>Payment release</h1><span class="spacer"></span>
+      <button class="btn primary" data-print>Print / save PDF</button></div>
+    ${notes.length ? `<div class="note no-print">${notes.map((n) => `<div>${esc(n)}</div>`).join("")}</div>` : ""}
+    <div class="card release-doc">
+      <div class="po-head"><div><h2>${esc((state.settings.legal_name ?? "Forsee Joy Sdn Bhd") || state.settings.company_name || "")}</h2>
+          ${state.settings.company_address ? `<p class="muted">${esc(state.settings.company_address)}</p>` : ""}<p><strong>Payment release</strong></p></div>
+        <div class="right">Date: <strong>${fmtDate(today())}</strong><br>Payments: <strong>${pay.length}</strong><br>Total: <strong>${fmtMoney(total)}</strong></div></div>
+      <div class="table-wrap"><table><thead><tr><th>No.</th><th>Pay to</th><th>Invoices</th><th class="num">Amount</th></tr></thead>
+        <tbody>${pay.map((p, i) => `<tr><td>${i + 1}</td>
+          <td><strong>${esc(p.name)}</strong><div class="rel-bank">${p.supplier?.bank_details ? esc(p.supplier.bank_details) : `<span class="print-only">Bank and account no: ____________________</span>`}</div>
+            ${p.supplier && can("suppliers.bank") ? `<button class="btn small no-print" data-bank="${p.supplier.id}">${p.supplier.bank_details ? "Change" : "Add"} bank details</button>` : p.supplier ? "" : `<div class="sub warn no-print">Not in your supplier list, check the name</div>`}</td>
+          <td>${p.invoices.map(invoiceLine).join("")}</td><td class="num"><strong>${fmtMoney(p.amount)}</strong></td></tr>`).join("")}</tbody>
+        <tfoot><tr><td></td><td><strong>Total</strong></td><td></td><td class="num"><strong>${fmtMoney(total)}</strong></td></tr></tfoot></table></div>
+      <div class="rel-sign">${["Prepared by", "Approved by"].map((t) => `<div><span></span>${t}<br>Name:<br>Date:</div>`).join("")}</div>
+    </div>
+    <p class="hint no-print">This report doesn't mark anything as paid. After the bank has paid, go back, tick the invoices and use “Mark paid”.</p>`;
+  $$("[data-bank]", main).forEach((b) =>
+    b.addEventListener("click", () => {
+      const s = suppliers.find((x) => x.id === Number(b.dataset.bank));
+      openDialog({
+        title: `Bank details for ${s.name}`,
+        body: `<label>Bank, account number and account name <input name="bank_details" value="${esc(s.bank_details || "")}" placeholder="e.g. Maybank 5141 2345 6789, ABC Sdn Bhd" required /></label>
+          <p class="hint">Saved on the supplier, so you only enter it once.</p>`,
+        onSubmit: async (f) => {
+          await api(`/suppliers/${s.id}`, { method: "PUT", body: { bank_details: f.bank_details.value } });
+          toast("Bank details saved");
+          await loadPaymentRelease(main, idList);
+        },
+      });
+    })
+  );
 }
 
 const bulkPayFields = () => `<div class="row"><label>Date paid <input type="date" name="paid_on" value="${today()}" required /></label>
