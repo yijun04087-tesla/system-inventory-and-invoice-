@@ -739,11 +739,14 @@ label.cup-line:last-child { border-bottom: 0; }
   .supply-table th, .supply-table td { padding: 9px 8px; }
   .supply-table .link + .sub { white-space: nowrap; }
   .supply-doc { padding: 16px 12px; }
+}
+/* Screen only: an A4 page is narrow enough to count as a phone. */
+@media screen and (max-width: 600px) {
   .supply-doc .po-head { flex-wrap: wrap; }
   .supply-doc .po-head .right { flex: 1 0 100%; text-align: left; }
   .doc-facts { justify-content: start; }
 }
-@media print { .supply-doc { max-width: none; } }
+@media print { .supply-doc { max-width: none; box-shadow: none; } }
 
 /* Recipes: pick from the stock list, one block per ingredient, running cost */
 .ing-field { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
