@@ -18,7 +18,8 @@ It grew out of the CCROW inventory app and keeps all of its data. It is being bu
 - **Stock counts**: full or by category/area, blind counting, variance in units and RM, manager approval posts
   adjustments to the ledger.
 - **Suppliers**: directory with terms, delivery days, tax numbers, bank details (owner only), spend and balance.
-- **Invoices & expenses**: take a photo or upload PDFs/images (several pages or a whole batch). Text is read in the
+- **Invoices & expenses**: photograph a pile of paper invoices one after another, or upload PDFs/images. Each is saved at
+  once and read in the background; unread ones can be read later from the list. Text is read in the
   browser (OCR) and fills in supplier, invoice number, dates, totals, tax and lines, highlighted for checking next to
   the scan. Lines are matched to stock items (and remembered per supplier). Duplicate detection, price-change flags,
   review → approval → posting, optional stock receipt with cost update, payments (partial, method, proof),
