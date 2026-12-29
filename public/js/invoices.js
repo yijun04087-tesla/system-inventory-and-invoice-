@@ -1,5 +1,5 @@
 "use strict";
-// Invoices & expenses: scan/upload, OCR review, approval, posting to stock and payments.
+// Invoices & expenses: list, review (adding paper invoices is in scan.js), approval, posting to stock and payments.
 
 const INV_STATUS = {
   review: ["To review", "warn"],
@@ -45,11 +45,11 @@ async function loadInvoiceList(main) {
     ["all", "All", {}],
   ];
   main.innerHTML = `<div class="page-head"><h1>Invoices & expenses</h1><span class="spacer"></span>
-      ${can("invoices.edit") ? `<button class="btn" id="inv-manual">+ Enter without a file</button><a class="btn primary" href="#/invoices/new">📷 Scan / upload</a>` : ""}</div>
+      ${can("invoices.edit") ? `<button class="btn" id="inv-manual">+ Enter without a file</button><a class="btn primary" href="#/invoices/new">📷 Add paper invoices</a>` : ""}</div>
     <div class="chips" id="inv-tabs">${tabs.map(([k, l]) => `<button class="chip ${invList.tab === k ? "active" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>
     <div class="toolbar"><input type="search" id="inv-q" placeholder="Search supplier, invoice no, notes…" value="${esc(invList.q)}" />
       <label class="inline">From <input type="date" id="inv-from" /></label><label class="inline">To <input type="date" id="inv-to" /></label></div>
-    <div id="inv-table"></div><div id="inv-bulk" class="bulk-bar" hidden></div>`;
+    <div id="inv-unread"></div><div id="inv-table"></div><div id="inv-bulk" class="bulk-bar" hidden></div>`;
   const load = async () => {
     const [, , filter] = tabs.find((t) => t[0] === invList.tab);
     const qs = new URLSearchParams({ ...filter, ...(invList.q ? { q: invList.q } : {}), ...($("#inv-from").value ? { from: $("#inv-from").value } : {}), ...($("#inv-to").value ? { to: $("#inv-to").value } : {}) });
@@ -62,7 +62,7 @@ async function loadInvoiceList(main) {
         rows.map((v) => ({
           ...v,
           pick: bulkAction(v) ? `<label class="pick"><input type="checkbox" data-pick="${v.id}" aria-label="Select ${esc(v.invoice_no || "#" + v.id)}" /></label>` : "",
-          link: `<a href="#/invoices/${v.id}">${esc(v.invoice_no || "(no number)")}</a><div class="sub">${esc(KIND_LABELS[v.kind])} · #${v.id}${v.files ? ` · 📎${v.files}` : ""}</div>`,
+          link: `<a href="#/invoices/${v.id}">${esc(v.invoice_no || (v.unread ? (scanJobFor(v.id) ? "Reading…" : "Not read yet") : "(no number)"))}</a><div class="sub">${esc(KIND_LABELS[v.kind])} · #${v.id}${v.files ? ` · 📎${v.files}` : ""}</div>`,
           status_html: invoiceStatusBadges(v),
           total_txt: `<span class="num-cell">${v.kind === "credit_note" ? "−" : ""}${fmtMoney(v.total)}</span>`,
           balance: v.status === "posted" ? v.balance : null,
@@ -70,7 +70,18 @@ async function loadInvoiceList(main) {
         { empty: invList.tab === "review" ? "Nothing waiting for review." : "No invoices here." }
       ) + (["unpaid", "overdue"].includes(invList.tab) && rows.length ? `<p class="right"><strong>Outstanding: ${fmtMoney(total)}</strong></p>` : "");
     setupBulkBar(rows, load);
+    const unread = rows.filter((v) => v.unread && !scanJobFor(v.id));
+    $("#inv-unread").innerHTML = unread.length && can("invoices.edit")
+      ? `<div class="scan-note"><span>${unread.length} saved ${unread.length === 1 ? "invoice has" : "invoices have"} not been read yet.</span><button class="btn small">Read ${unread.length === 1 ? "it" : "them"} now</button></div>` : "";
+    $("#inv-unread button")?.addEventListener("click", (e) => busy(e.currentTarget, () => readSaved(unread)).then(() => $("#inv-unread")?.replaceChildren(), (ex) => toast(ex.message, true)));
   };
+  // Show each invoice's details as soon as it has been read, unless rows are ticked.
+  const onScan = (e) => {
+    const box = $("#inv-table");
+    if (!main.contains(box)) return window.removeEventListener("scan-change", onScan);
+    if (["done", "waiting"].includes(e.detail?.state) && !$("[data-pick]:checked", box)) load().catch(() => {});
+  };
+  window.addEventListener("scan-change", onScan);
   $$("#inv-tabs .chip").forEach((b) =>
     b.addEventListener("click", () => {
       invList.tab = b.dataset.tab;
@@ -247,169 +258,6 @@ function bulkPayDialog(list, reload) {
   });
 }
 
-// ---------- upload & OCR ----------
-
-async function uploadFile(blobOrFile, filename) {
-  return api("/documents", {
-    method: "POST",
-    raw: blobOrFile,
-    headers: { "Content-Type": blobOrFile.type || "application/octet-stream", "X-Filename": encodeURIComponent(filename || blobOrFile.name || "upload") },
-  });
-}
-
-async function loadUpload(main) {
-  const pages = []; // { file, rotate, url }
-  main.innerHTML = `<div class="page-head"><a href="#/invoices" class="btn ghost small">← Invoices</a><h1>Scan or upload</h1></div>
-    <div class="card upload-card">
-      <div class="drop" id="drop">
-        <p><strong>Take a photo of the invoice, or choose files.</strong><br><span class="muted">PDF, JPG or PNG. Several files at once is fine.</span></p>
-        <div class="row-btns">
-          <label class="btn primary big">📷 Take photo<input type="file" accept="image/*" capture="environment" id="cam" hidden /></label>
-          <label class="btn big">📁 Choose files<input type="file" accept="image/*,application/pdf" multiple id="files" hidden /></label>
-        </div>
-        <p class="muted small-print">Tip: lay the paper flat, fill the frame, and avoid shadows. Add each page of a long invoice.</p>
-      </div>
-      <div id="pages" class="pages"></div>
-      <div id="upload-opts" hidden>
-        <div class="row">
-          <label>What is it? <select id="up-kind">${options(Object.entries(KIND_LABELS), "invoice")}</select></label>
-          <label>These files are <select id="up-group"><option value="one">Pages of ONE invoice</option><option value="many">SEPARATE invoices (one per file)</option></select></label>
-        </div>
-        <div class="dialog-actions"><span class="spacer"></span><button class="btn primary big" id="up-go">Read & continue →</button></div>
-      </div>
-      <div id="up-progress" class="progress" hidden><div class="bar"><span></span></div><p class="muted" id="up-status"></p></div>
-    </div>`;
-
-  const renderPages = () => {
-    $("#pages").innerHTML = pages
-      .map(
-        (p, i) => `<div class="page-thumb" data-i="${i}">
-        ${isImage(p.file) ? `<img src="${p.url}" style="transform: rotate(${p.rotate}deg)" alt="" />` : `<div class="pdf-icon">PDF</div>`}
-        <div class="thumb-name">${i + 1}. ${esc(p.file.name)}</div>
-        <div class="thumb-actions">
-          ${isImage(p.file) ? `<button class="btn small ghost" data-a="rot" title="Rotate">↻</button>` : ""}
-          <button class="btn small ghost" data-a="up" title="Move up" ${i === 0 ? "disabled" : ""}>↑</button>
-          <button class="btn small ghost danger" data-a="del" title="Remove">✕</button>
-        </div></div>`
-      )
-      .join("");
-    $("#upload-opts").hidden = !pages.length;
-    $("#up-group").closest("label").hidden = pages.length < 2;
-  };
-  const add = (files) => {
-    for (const f of files) {
-      if (!isImage(f) && !isPdf(f) && !/hei[cf]/.test(f.type)) {
-        toast(`${f.name}: please use PDF, JPG or PNG`, true);
-        continue;
-      }
-      pages.push({ file: f, rotate: 0, url: isImage(f) ? URL.createObjectURL(f) : null });
-    }
-    renderPages();
-  };
-  $("#cam").addEventListener("change", (e) => (add(e.target.files), (e.target.value = "")));
-  $("#files").addEventListener("change", (e) => (add(e.target.files), (e.target.value = "")));
-  const drop = $("#drop");
-  drop.addEventListener("dragover", (e) => (e.preventDefault(), drop.classList.add("over")));
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => {
-    e.preventDefault();
-    drop.classList.remove("over");
-    add(e.dataTransfer.files);
-  });
-  $("#pages").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-a]");
-    if (!b) return;
-    const i = Number(b.closest(".page-thumb").dataset.i);
-    if (b.dataset.a === "rot") pages[i].rotate = (pages[i].rotate + 90) % 360;
-    if (b.dataset.a === "del") pages.splice(i, 1);
-    if (b.dataset.a === "up" && i > 0) [pages[i - 1], pages[i]] = [pages[i], pages[i - 1]];
-    renderPages();
-  });
-
-  $("#up-go").addEventListener("click", async () => {
-    const btn = $("#up-go");
-    btn.disabled = true;
-    $("#up-progress").hidden = false;
-    const status = (msg, pct) => {
-      $("#up-status").textContent = msg;
-      if (pct != null) $("#up-progress .bar span").style.width = `${Math.round(pct)}%`;
-    };
-    try {
-      const kind = $("#up-kind").value;
-      const groups = $("#up-group").value === "many" ? pages.map((p) => [p]) : [pages];
-      const [suppliers] = await Promise.all([api("/suppliers")]);
-      const created = [];
-      for (const [gi, group] of groups.entries()) {
-        const docIds = [];
-        let combined = { lines: [], text: "", confs: [], others: [] };
-        for (const [pi, p] of group.entries()) {
-          const stepBase = ((gi * group.length + pi) / (groups.length * group.length)) * 100;
-          status(`Preparing ${p.file.name}…`, stepBase);
-          let canvas = null;
-          let uploadBlob = p.file;
-          if (isImage(p.file)) {
-            // A smaller copy is stored; the text is read from a sharper one.
-            uploadBlob = (await prepareImage(p.file, { rotate: p.rotate })).blob;
-            canvas = (await prepareImage(p.file, { rotate: p.rotate, maxSize: READ_SIZE })).canvas;
-          }
-          status(`Uploading ${p.file.name}…`);
-          const doc = await uploadFile(uploadBlob, p.file.name.replace(/\.(png|webp|heic|heif)$/i, ".jpg"));
-          docIds.push(doc.id);
-          if (doc.same_file_invoices?.length) toast(`${p.file.name} was uploaded before (invoice #${doc.same_file_invoices.join(", #")})`, true);
-          if (pi < MAX_PAGES && (canvas || isPdf(p.file))) {
-            status(`Reading text from ${p.file.name}… (first time can take a minute)`);
-            try {
-              const r = await readDocumentText(p.file, {
-                canvas,
-                onProgress: (m) => m.status === "recognizing text" && status(`Reading text from ${p.file.name}… ${Math.round(m.progress * 100)}%`),
-              });
-              combined.lines.push(...r.lines);
-              combined.text += r.text + "\n";
-              combined.confs.push(r.confidence);
-              combined.others.push(...(r.others || []));
-              combined.source = r.source;
-            } catch (ex) {
-              toast(`Couldn't read text: ${ex.message}. You can type the details in.`, true);
-            }
-          }
-        }
-        const confidence = combined.confs.length ? Math.round(combined.confs.reduce((a, b) => a + b, 0) / combined.confs.length) : null;
-        const parsed = combined.lines.length ? parseInvoiceText({ lines: combined.lines, confidence, source: combined.source }, suppliers) : { fields: {}, items: [] };
-        fillMissingFields(parsed.fields, combined.others, suppliers);
-        const f = Object.fromEntries(Object.entries(parsed.fields).map(([k, v]) => [k, v.value]));
-        let matches = [];
-        if (parsed.items.length) {
-          matches = await api("/invoices/match-lines", { method: "POST", body: { supplier_id: f.supplier_id || null, descriptions: parsed.items.map((i) => i.description) } }).catch(() => []);
-        }
-        const inv = await api("/invoices", {
-          method: "POST",
-          body: {
-            kind, supplier_id: f.supplier_id || null, supplier_name: f.supplier_name || null, invoice_no: f.invoice_no || null, po_ref: f.po_ref || null,
-            invoice_date: f.invoice_date || null, due_date: f.due_date || null, subtotal: f.subtotal ?? null, tax: f.tax ?? null, discount: f.discount ?? null, total: f.total ?? null,
-            receive_stock: kind === "invoice" && matches.some(Boolean),
-            category: matches.some(Boolean) ? "Ingredients" : null,
-            lines: parsed.items.map((it, i) => ({ ...it, item_id: matches[i]?.item_id || null })),
-            document_ids: docIds, ocr_text: combined.text || null, ocr_confidence: confidence,
-            ocr_fields: { ...parsed.fields, _items: parsed.items.map((it, i) => ({ confidence: it.confidence, match: matches[i]?.how || null })), _source: combined.source || null },
-          },
-        });
-        created.push(inv.id);
-      }
-      status("Done", 100);
-      if (created.length === 1) go(`#/invoices/${created[0]}`);
-      else {
-        toast(`${created.length} invoices created. Check each one in “To review”.`);
-        invList.tab = "review";
-        go("#/invoices");
-      }
-    } catch (ex) {
-      toast(ex.message, true);
-      btn.disabled = false;
-      $("#up-progress").hidden = true;
-    }
-  });
-}
-
 // ---------- review / detail ----------
 
 async function loadInvoiceReview(main, id) {
@@ -428,7 +276,8 @@ async function loadInvoiceReview(main, id) {
   const supplierKnown = v.supplier_id || !v.supplier_name;
 
   main.innerHTML = `<div class="page-head"><a href="#/invoices" class="btn ghost small">← Invoices</a>
-      <h1>${esc(v.invoice_no || KIND_LABELS[v.kind])} <span class="muted">#${v.id}</span></h1> ${invoiceStatusBadges(v)}</div>
+      <h1>${esc(v.invoice_no || KIND_LABELS[v.kind])} <span class="muted">#${v.id}</span></h1> ${invoiceStatusBadges(v)}<span class="spacer"></span><span id="inv-next"></span></div>
+    ${v.unread && can("invoices.edit") ? `<div class="scan-note" id="inv-reading">${scanJobFor(id) ? `<span>Reading the scan… the details fill in by themselves when it is done.</span>` : `<span>This scan has not been read yet.</span><button class="btn small">Read it now</button>`}</div>` : ""}
     <div class="review">
       <div class="viewer card">
         <div class="viewer-tabs">${v.documents.map((d, i) => `<button class="chip ${i === 0 ? "active" : ""}" data-doc="${d.id}" data-mime="${esc(d.mime)}">${i + 1}. ${esc(d.filename)}</button>`).join("")}
@@ -504,6 +353,33 @@ async function loadInvoiceReview(main, id) {
     <details class="card section"><summary>Text read from the scan</summary><pre class="ocr-text">${esc(v.ocr_text || "No text was read.")}</pre></details>
     ${can("audit.view") ? `<details class="card section" id="inv-audit"><summary>Change history</summary><div></div></details>` : ""}
     <p class="muted small-print">Created by ${esc(v.created_by || "")} ${fmtDateTime(v.created_at)}${v.verified_by ? ` · checked by ${esc(v.verified_by)}` : ""}${v.approved_by ? ` · approved by ${esc(v.approved_by)} ${fmtDateTime(v.approved_at)}` : ""}</p>`;
+
+  // ----- reading in the background -----
+  $("#inv-reading button")?.addEventListener("click", (e) =>
+    busy(e.currentTarget, () => readSaved([v])).then(() => $("#inv-reading") && ($("#inv-reading").innerHTML = "<span>Reading the scan… the details fill in by themselves when it is done.</span>"), (ex) => toast(ex.message, true))
+  );
+  if (v.unread) {
+    const form = $("#inv-form");
+    let touched = false;
+    form.addEventListener("input", () => (touched = true));
+    const onScan = (e) => {
+      if (!main.contains(form)) return window.removeEventListener("scan-change", onScan);
+      if (e.detail?.id !== id || scanBusy(e.detail)) return;
+      window.removeEventListener("scan-change", onScan);
+      if (!touched) loadInvoiceReview(main, id);
+      else $("#inv-reading").innerHTML = "<span>The scan has been read. Open this invoice again to see it, or keep typing and save your own details.</span>";
+    };
+    window.addEventListener("scan-change", onScan);
+  }
+  // A way straight to the next one, so a pile of invoices can be checked without going back to the list.
+  if (can("invoices.edit")) {
+    apiCall("/invoices?status=review").then((rows) => {
+      const ids = rows.map((r) => r.id).filter((x) => x !== id).sort((a, b) => a - b);
+      const next = ids.find((x) => x > id) ?? ids[0];
+      const box = $("#inv-next");
+      if (next && main.contains(box)) box.innerHTML = `<a class="btn small" href="#/invoices/${next}">Next to check (${ids.length}) →</a>`;
+    }).catch(() => {});
+  }
 
   // ----- viewer -----
   const showDoc = async (docId, mime) => {

@@ -297,6 +297,39 @@ test("invoice: upload, review, duplicate check, approve posts stock and cost", a
   assert.equal(locked.status, 400);
 });
 
+test("invoice saved first and read later: reading fills it once and never overwrites a person", async () => {
+  const upload = async (n) => (await (await fetch(base + "/documents", {
+    method: "POST", headers: { Authorization: `Bearer ${storeToken}`, "Content-Type": "image/jpeg" }, body: Buffer.from(`photo ${n}`),
+  })).json()).id;
+  const make = async (n) => (await call("POST", "/invoices", { token: storeToken, body: { kind: "invoice", document_ids: [await upload(n), await upload(`${n}b`)] } })).data;
+  const inList = async (id) => (await call("GET", "/invoices?status=review", { token: storeToken })).data.find((v) => v.id === id);
+  const reading = { only_if_unread: true, supplier_name: "Read Sdn Bhd", invoice_no: "R-1", invoice_date: "2026-12-05", accounting_date: "2026-12-05", total: 12, subtotal: null, lines: [{ description: "Milk", qty: 1, unit_price: 12 }], ocr_text: "x", ocr_fields: {} };
+
+  const a = await make("a");
+  assert.equal(a.unread, true);
+  assert.equal(a.documents.length, 2);
+  assert.equal((await inList(a.id)).unread, true);
+  const filled = await call("PUT", `/invoices/${a.id}`, { token: storeToken, body: reading });
+  assert.equal(filled.status, 200);
+  assert.equal(filled.data.unread, false);
+  assert.equal(filled.data.total, 12);
+  assert.equal(filled.data.documents.length, 2);
+  assert.equal((await call("PUT", `/invoices/${a.id}`, { token: storeToken, body: { ...reading, total: 99 } })).status, 409);
+
+  const b = await make("b");
+  await call("PUT", `/invoices/${b.id}`, { token: storeToken, body: { invoice_no: "TYPED" } });
+  assert.equal((await call("PUT", `/invoices/${b.id}`, { token: storeToken, body: reading })).status, 409);
+  const kept = (await call("GET", `/invoices/${b.id}`, { token: storeToken })).data;
+  assert.equal(kept.invoice_no, "TYPED");
+  assert.equal(kept.supplier_name, null);
+
+  // A page with nothing readable counts as read, so it is not offered again and again.
+  const c = await make("c");
+  const none = await call("PUT", `/invoices/${c.id}`, { token: storeToken, body: { only_if_unread: true, lines: [], ocr_text: null, ocr_fields: { _source: null } } });
+  assert.equal(none.data.unread, false);
+  for (const v of [a, b, c]) assert.equal((await call("POST", `/invoices/${v.id}/reject`, { token: financeToken, body: { reason: "test" } })).status, 200);
+});
+
 test("payments: partial, overpay blocked, void needs payments removed and reverses stock", async () => {
   assert.equal((await call("POST", `/invoices/${invoiceId}/payments`, { token: storeToken, body: { amount: 10 } })).status, 403);
   const p1 = await call("POST", `/invoices/${invoiceId}/payments`, { token: financeToken, body: { amount: 100, method: "bank_transfer", paid_on: "2026-12-02" } });

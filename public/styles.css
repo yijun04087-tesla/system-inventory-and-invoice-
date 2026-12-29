@@ -792,3 +792,22 @@ label.cup-line:last-child { border-bottom: 0; }
 .bulk-list .sub.warn { color: var(--warn); }
 .bulk-list .sub.neg { color: var(--bad); }
 .bulk-progress:empty { display: none; }
+
+/* Adding paper invoices */
+.scan-draft { margin-bottom: 10px; display: grid; gap: 10px; }
+.scan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.scan-head select { width: auto; }
+.scan-draft .pages { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.scan-draft .page-thumb { align-content: start; }
+.scan-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: .9rem; }
+.scan-bar { margin-bottom: 12px; }
+.scan-jobs { max-height: none; }
+.scan-jobs .bulk-row { align-items: center; }
+.scan-pill { font-size: .85rem; padding: 5px 12px; border-radius: 999px; background: var(--warn-bg); color: var(--warn); text-decoration: none; white-space: nowrap; }
+.scan-pill[hidden] { display: none; }
+@media (max-width: 640px) {
+  .scan-bar { display: grid; grid-template-columns: 1fr 1fr; }
+  .scan-bar[hidden], .scan-bar .spacer { display: none; }
+  .scan-bar .btn { justify-content: center; text-align: center; padding: 11px 8px; }
+  .scan-draft .pages { grid-template-columns: 1fr 1fr; }
+}

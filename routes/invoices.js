@@ -171,6 +171,11 @@ async function findDuplicates(db, inv) {
   return rows;
 }
 
+// Saved with its pictures, but nobody has typed anything in and the pictures have not been read yet.
+const UNREAD_SQL = `(v.status = 'review' AND v.ocr_fields IS NULL AND v.ocr_text IS NULL AND v.supplier_id IS NULL AND v.supplier_name IS NULL
+  AND v.invoice_no IS NULL AND v.invoice_date IS NULL AND v.total = 0
+  AND NOT EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = v.id)
+  AND EXISTS (SELECT 1 FROM documents d WHERE d.invoice_id = v.id))`;
 const PAID_SQL = "(SELECT COALESCE(sum(amount), 0) FROM payments p WHERE p.invoice_id = v.id)";
 
 function decorate(row) {
@@ -194,7 +199,7 @@ function hidePayments(req, inv) {
 }
 
 async function loadInvoice(db, req, id) {
-  const { rows } = await db.query(`SELECT v.*, ${PAID_SQL} AS paid FROM invoices v WHERE v.id = $1`, [id]);
+  const { rows } = await db.query(`SELECT v.*, ${PAID_SQL} AS paid, ${UNREAD_SQL} AS unread FROM invoices v WHERE v.id = $1`, [id]);
   if (!rows.length) throw new HttpError(404, "Invoice not found");
   const inv = decorate(rows[0]);
   const { rows: lines } = await db.query(
@@ -300,7 +305,7 @@ router.get("/invoices", requirePerm("invoices.view"), async (req, res) => {
   if (q.q) add("(v.supplier_name ILIKE ? OR v.invoice_no ILIKE $" + (params.length + 1) + " OR v.notes ILIKE $" + (params.length + 1) + ")", `%${q.q}%`);
   const { rows } = await pool.query(
     `SELECT v.id, v.kind, v.status, v.supplier_id, v.supplier_name, v.invoice_no, v.invoice_date, v.due_date, v.category,
-            v.total, v.receive_stock, v.created_by, v.created_at, v.approved_by, v.ocr_confidence, ${PAID_SQL} AS paid,
+            v.total, v.receive_stock, v.created_by, v.created_at, v.approved_by, v.ocr_confidence, ${PAID_SQL} AS paid, ${UNREAD_SQL} AS unread,
             (SELECT count(*)::int FROM documents d WHERE d.invoice_id = v.id) AS files
      FROM invoices v ${where.length ? "WHERE " + where.join(" AND ") : ""}
      ORDER BY COALESCE(v.invoice_date, v.created_at::date) DESC, v.id DESC LIMIT 500`,
@@ -384,6 +389,10 @@ router.put("/invoices/:id", requirePerm("invoices.edit"), async (req, res) => {
     const { rows } = await db.query("SELECT * FROM invoices WHERE id = $1 FOR UPDATE", [id]);
     if (!rows.length) throw new HttpError(404, "Invoice not found");
     const before = rows[0];
+    // The background reader must never overwrite what a person has typed in.
+    if (b.only_if_unread && !(await db.query(`SELECT ${UNREAD_SQL} AS unread FROM invoices v WHERE v.id = $1`, [id])).rows[0].unread) {
+      throw new HttpError(409, "The details were already filled in, so the reading was not used");
+    }
     if (!["review", "pending_approval"].includes(before.status)) {
       // Posted invoices are locked; only notes and category can be changed.
       for (const k of Object.keys(h)) if (!["notes", "category"].includes(k)) delete h[k];
