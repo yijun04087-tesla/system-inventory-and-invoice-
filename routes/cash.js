@@ -1,6 +1,8 @@
 // Cash flow: cash and bank accounts, money in and out, bank-ins with proof, cash counts and
 // bank balance checks. Supplier payments recorded on invoices appear in the account their
 // payment method is linked to, so they are not keyed in twice.
+// Petty cash is a separate fund (kind 'petty') with its own top-ups and spending. It is left out of
+// every drawer, sales, bank-in and bank figure.
 const crypto = require("crypto");
 const express = require("express");
 const { pool, withTransaction } = require("../db");
@@ -70,6 +72,23 @@ async function balances(db, date = todayMY()) {
   return rows;
 }
 
+// The drawer(s) and bank account(s), without petty cash.
+const mainBalances = async (db) => (await balances(db)).filter((a) => a.kind !== "petty");
+
+// The petty cash fund, created the first time it is used.
+async function pettyAccount(db) {
+  const find = async () => (await db.query("SELECT * FROM cash_accounts WHERE kind = 'petty'")).rows[0];
+  let acc = await find();
+  // The second name is for shops that already have an ordinary account called "Petty cash".
+  for (const name of ["Petty cash", "Petty cash fund"]) {
+    if (acc) break;
+    await db.query("INSERT INTO cash_accounts (name, kind, opening_date) VALUES ($1, 'petty', $2) ON CONFLICT DO NOTHING", [name, `${Number(todayMY().slice(0, 4)) - 1}-01-01`]);
+    acc = await find();
+  }
+  if (!acc) throw new HttpError(400, 'Rename the accounts called "Petty cash" and "Petty cash fund" first (Accounts)');
+  return acc;
+}
+
 async function accountBalance(db, accountId, date) {
   const acc = (await balances(db, date)).find((a) => a.id === accountId);
   if (!acc) throw new HttpError(404, "Account not found");
@@ -78,8 +97,10 @@ async function accountBalance(db, accountId, date) {
 
 router.get("/cash/meta", requirePerm("cash.view"), async (req, res) => {
   const s = await getSettings();
+  const all = await balances(pool);
   res.json({
-    accounts: await balances(pool),
+    accounts: all.filter((a) => a.kind !== "petty"),
+    petty: all.find((a) => a.kind === "petty") || null,
     in_categories: s.cash_in_categories || [],
     out_categories: s.cash_out_categories || [],
     hold_limit: Number(s.cash_hold_limit ?? 2000),
@@ -93,12 +114,20 @@ router.get("/cash/overview", requirePerm("cash.view"), async (req, res) => {
   const to = parseDate(req.query.to ? String(req.query.to) : undefined) || todayMY();
   const s = await getSettings();
   const holdLimit = Number(s.cash_hold_limit ?? 2000);
-  const [accounts, byCat, flags, lastBankIn, lastChecks] = await Promise.all([
+  const [allAccounts, byCat, pettyMonth, flags, lastBankIn, lastChecks] = await Promise.all([
     balances(pool),
     pool.query(
       `SELECT l.direction, l.category, sum(l.amount)::numeric(14,2) AS total, count(*)::int AS lines
-       FROM (${LINES}) l WHERE l.date BETWEEN $1 AND $2 AND l.transfer_id IS NULL AND l.check_id IS NULL
+       FROM (${LINES}) l JOIN cash_accounts a ON a.id = l.account_id
+       WHERE a.kind <> 'petty' AND l.date BETWEEN $1 AND $2 AND l.transfer_id IS NULL AND l.check_id IS NULL
        GROUP BY 1, 2 ORDER BY 1, 3 DESC`,
+      [from, to]
+    ),
+    pool.query(
+      `SELECT COALESCE(sum(e.amount) FILTER (WHERE e.direction = 'in'), 0)::numeric(14,2) AS topped_up,
+              COALESCE(sum(e.amount) FILTER (WHERE e.direction = 'out'), 0)::numeric(14,2) AS used
+       FROM cash_entries e JOIN cash_accounts a ON a.id = e.account_id
+       WHERE a.kind = 'petty' AND e.check_id IS NULL AND e.entry_date BETWEEN $1 AND $2`,
       [from, to]
     ),
     pool.query(
@@ -119,6 +148,8 @@ router.get("/cash/overview", requirePerm("cash.view"), async (req, res) => {
     ),
   ]);
   const checks = Object.fromEntries(lastChecks.rows.map((c) => [c.account_id, c]));
+  const accounts = allAccounts.filter((a) => a.kind !== "petty");
+  const petty = allAccounts.find((a) => a.kind === "petty");
   const active = accounts.filter((a) => a.active);
   const cashOnHand = round2(active.filter((a) => a.kind === "cash").reduce((t, a) => t + a.balance, 0));
   const inBank = round2(active.filter((a) => a.kind === "bank").reduce((t, a) => t + a.balance, 0));
@@ -129,6 +160,7 @@ router.get("/cash/overview", requirePerm("cash.view"), async (req, res) => {
     from,
     to,
     accounts: accounts.map((a) => ({ ...a, last_check: checks[a.id] || null })),
+    petty: { id: petty?.id ?? null, kind: "petty", balance: petty?.balance ?? 0, last_check: (petty && checks[petty.id]) || null, ...pettyMonth.rows[0] },
     cash_on_hand: cashOnHand,
     in_bank: inBank,
     total: round2(cashOnHand + inBank),
@@ -151,6 +183,8 @@ async function ledger(db, { accountId, from, to }) {
   if (accountId) {
     params.push(accountId);
     where += ` AND l.account_id = $${params.length}`;
+  } else {
+    where += " AND a.kind <> 'petty'";
   }
   const { rows } = await db.query(
     `SELECT l.*, a.name AS account_name, a.kind AS account_kind,
@@ -257,7 +291,7 @@ router.get("/cash/export.xlsx", requirePerm("cash.view"), async (req, res) => {
   const { from, to } = rangeOf(req.query);
   const only = Number(req.query.account_id) || null;
   const s = await getSettings();
-  const accounts = (await balances(pool)).filter((a) => (only ? a.id === only : a.active));
+  const accounts = (await mainBalances(pool)).filter((a) => (only ? a.id === only : a.active));
   const books = [];
   for (const a of accounts) books.push({ a, l: await ledger(pool, { accountId: a.id, from, to }) });
 
@@ -422,18 +456,18 @@ router.get("/cash/export.xlsx", requirePerm("cash.view"), async (req, res) => {
 // ---------- money in / out ----------
 
 async function entryInput(db, b) {
-  const acc = await getAccount(db, Number(b.account_id));
+  const acc = b.petty ? await pettyAccount(db) : await getAccount(db, Number(b.account_id));
   if (!acc.active) throw new HttpError(400, "That account is switched off");
   const date = parseDate(b.entry_date, "date") || todayMY();
   checkDate(acc, date);
   const direction = b.direction === "out" ? "out" : b.direction === "in" ? "in" : null;
-  if (!direction) throw new HttpError(400, "Choose money in or money out");
+  if (!direction) throw new HttpError(400, "Choose money in or petty cash use");
   const amount = parseNumber(b.amount, "amount", { required: true });
   if (!(amount > 0)) throw new HttpError(400, "Amount must be above zero");
   const category = text(b.category);
   if (!category) throw new HttpError(400, "Choose what the money is for");
   return {
-    account_id: acc.id, entry_date: date, direction, amount, category,
+    kind: acc.kind, account_id: acc.id, entry_date: date, direction, amount, category,
     description: textOrNull(b.description), reference: textOrNull(b.reference), document_id: Number(b.document_id) || null,
   };
 }
@@ -471,7 +505,8 @@ router.put("/cash/entries/:id", requirePerm("cash.record"), async (req, res) => 
     if (cur.verified_at) throw new HttpError(400, "This line is already checked against the bank. Untick it first to change it.");
     if (cur.transfer_id || cur.check_id) throw new HttpError(400, "Bank-ins, transfers and count adjustments can't be edited. Delete and enter it again.");
     await refuseSupplyPayment(db, id);
-    const e = await entryInput(db, { ...cur, ...req.body });
+    const e = await entryInput(db, { ...cur, ...req.body, petty: false });
+    if ((e.kind === "petty") !== ((await getAccount(db, cur.account_id)).kind === "petty")) throw new HttpError(400, "Petty cash is kept separate. Delete this line and enter it again in the right place.");
     const { rows } = await db.query(
       `UPDATE cash_entries SET account_id=$1, entry_date=$2, direction=$3, amount=$4, category=$5, description=$6, reference=$7, document_id=$8
        WHERE id = $9 RETURNING *`,
@@ -529,6 +564,7 @@ router.post("/cash/transfers", requirePerm("cash.record"), async (req, res) => {
     const fromAcc = await getAccount(db, Number(b.from_account_id));
     const toAcc = await getAccount(db, Number(b.to_account_id));
     if (fromAcc.id === toAcc.id) throw new HttpError(400, "Choose two different accounts");
+    if (fromAcc.kind === "petty" || toAcc.kind === "petty") throw new HttpError(400, "Petty cash is separate from the drawer and the bank. Use Top up instead.");
     if (!fromAcc.active || !toAcc.active) throw new HttpError(400, "One of the accounts is switched off");
     const date = parseDate(b.entry_date, "date") || todayMY();
     checkDate(fromAcc, date);
@@ -608,7 +644,7 @@ router.post("/cash/checks", requirePerm("cash.record"), async (req, res) => {
     const acc = await getAccount(db, Number(b.account_id));
     const date = parseDate(b.check_date, "date") || todayMY();
     checkDate(acc, date);
-    const counted = parseNumber(b.counted, acc.kind === "cash" ? "cash counted" : "statement balance", { required: true, allowNegative: acc.kind === "bank" });
+    const counted = parseNumber(b.counted, acc.kind !== "bank" ? "cash counted" : "statement balance", { required: true, allowNegative: acc.kind === "bank" });
     const expected = await accountBalance(db, acc.id, date);
     const difference = round2(counted - expected);
     const adjust = !!b.adjust && Math.abs(difference) >= 0.005;
@@ -623,7 +659,7 @@ router.post("/cash/checks", requirePerm("cash.record"), async (req, res) => {
       await db.query(
         `INSERT INTO cash_entries (account_id, entry_date, direction, amount, category, description, check_id, document_id, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [acc.id, date, difference > 0 ? "in" : "out", Math.abs(difference), acc.kind === "cash" ? (difference > 0 ? "Cash over" : "Cash short") : "Bank difference",
+        [acc.id, date, difference > 0 ? "in" : "out", Math.abs(difference), acc.kind !== "bank" ? (difference > 0 ? "Cash over" : "Cash short") : "Bank difference",
           textOrNull(b.note) || "Adjustment from balance check", rows[0].id, Number(b.document_id) || null, req.user.username]
       );
     }
@@ -702,6 +738,7 @@ router.put("/cash/accounts/:id", requirePerm("cash.accounts"), async (req, res) 
   const a = accountInput(req.body || {});
   await withTransaction(async (db) => {
     const cur = await getAccount(db, id);
+    if (cur.kind === "petty") throw new HttpError(400, "Petty cash can't be changed here. Use Top up or Count.");
     if (a.opening_date && a.opening_date > cur.opening_date) {
       const { rows } = await db.query("SELECT count(*)::int AS n FROM cash_entries WHERE account_id = $1 AND entry_date < $2", [id, a.opening_date]);
       if (rows[0].n) throw new HttpError(400, `${rows[0].n} entries are dated before ${a.opening_date}. Pick an earlier start date.`);
@@ -719,7 +756,7 @@ router.put("/cash/accounts/:id", requirePerm("cash.accounts"), async (req, res) 
 async function cashAlerts() {
   const s = await getSettings();
   const holdLimit = Number(s.cash_hold_limit ?? 2000);
-  const accounts = (await balances(pool)).filter((a) => a.active);
+  const accounts = (await mainBalances(pool)).filter((a) => a.active);
   const cashOnHand = round2(accounts.filter((a) => a.kind === "cash").reduce((t, a) => t + a.balance, 0));
   const { rows } = await pool.query(
     `SELECT count(*)::int AS n FROM cash_entries e JOIN cash_accounts a ON a.id = e.account_id

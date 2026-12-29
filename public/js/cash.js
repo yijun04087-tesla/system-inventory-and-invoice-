@@ -66,7 +66,7 @@ async function moneyDialog(direction, entry = null) {
   const cats = v.direction === "in" ? m.in_categories : m.out_categories;
   const catList = cats.includes(v.category) || !v.category ? cats : [...cats, v.category];
   openDialog({
-    title: entry ? "Change entry" : v.direction === "in" ? "Money in" : "Money out",
+    title: entry ? "Change entry" : "Money in",
     body: `${accountPicker(list, v.account_id, v.direction === "in" ? "Into" : "Paid from")}
       <label>Amount (RM) <input type="number" name="amount" min="0.01" step="0.01" inputmode="decimal" value="${esc(v.amount ?? "")}" required class="big-input" /></label>
       <label>${v.direction === "in" ? "From" : "For"} <select name="category" required>${options(catList, v.category, { blank: "Choose…" })}</select></label>
@@ -85,6 +85,44 @@ async function moneyDialog(direction, entry = null) {
       route();
     },
   });
+}
+
+// Petty cash is its own fund: topping it up or using it never touches the drawer, sales or bank-ins.
+async function pettyDialog(direction, entry = null) {
+  const m = await cashMeta();
+  const v = entry || { direction, entry_date: today() };
+  const use = v.direction === "out";
+  const cats = m.out_categories.includes(v.category) || !v.category ? m.out_categories : [...m.out_categories, v.category];
+  // What the fund holds without this line, so changing an old line shows the right result too.
+  const before = (m.petty?.balance || 0) - (entry ? (use ? -entry.amount : entry.amount) : 0);
+  const form = openDialog({
+    title: entry ? "Change petty cash" : use ? "Petty cash use" : "Top up petty cash",
+    body: `<label>Amount (RM) <input type="number" name="amount" min="0.01" step="0.01" inputmode="decimal" value="${esc(v.amount ?? "")}" required class="big-input" /></label>
+      ${use ? `<label>For <select name="category" required>${options(cats, v.category, { blank: "Choose…" })}</select></label>` : ""}
+      <label>Note (optional) <input name="description" value="${esc(v.description || "")}" placeholder="${use ? "e.g. Ice, gas refill" : "e.g. From the owner"}" /></label>
+      <div class="bankin-sum" id="petty-sum"></div>
+      ${photoInput(use ? "Photo of the receipt" : "Photo (optional)")}
+      <label>Date <input type="date" name="entry_date" value="${esc(v.date || v.entry_date)}" max="${today()}" required /></label>`,
+    submitLabel: "Save",
+    onSubmit: async (f) => {
+      const fd = Object.fromEntries(new FormData(f));
+      delete fd.proof;
+      const docId = (await uploadCashProof(f.proof.files[0])) || v.document_id || null;
+      await api(entry ? `/cash/entries/${entry.id}` : "/cash/entries", {
+        method: entry ? "PUT" : "POST",
+        body: { category: "Petty cash top-up", ...fd, petty: true, direction: v.direction, document_id: docId },
+      });
+      toast("Saved");
+      route();
+    },
+  });
+  const summary = () => {
+    const after = Math.round((before + (use ? -1 : 1) * (Number(form.amount.value) || 0)) * 100) / 100;
+    $("#petty-sum", form).innerHTML = `<dl><dt>Petty cash ${entry ? "without this" : "now"}</dt><dd>${fmtMoney(before)}</dd>
+      <dt class="${after < 0 ? "bad" : "total"}">${after < 0 ? "Short by, please top up" : "Petty cash after"}</dt><dd class="${after < 0 ? "bad" : "total"}">${fmtMoney(Math.abs(after))}</dd></dl>`;
+  };
+  form.amount.addEventListener("input", summary);
+  summary();
 }
 
 // Suggested bank-in: drawer cash minus the float, rounded down to the bank-in step (e.g. RM 5).
@@ -154,8 +192,8 @@ const COINS = [0.5, 0.2, 0.1, 0.05];
 
 async function countDialog(accountId) {
   const m = await cashMeta();
-  const acc = m.accounts.find((a) => a.id === Number(accountId)) || activeAccounts(m, "cash")[0] || activeAccounts(m)[0];
-  const isCash = acc.kind === "cash";
+  const acc = [...m.accounts, m.petty].find((a) => a && a.id === Number(accountId)) || activeAccounts(m, "cash")[0] || activeAccounts(m)[0];
+  const isCash = acc.kind !== "bank";
   const form = openDialog({
     title: isCash ? `Count ${acc.name}` : `Check ${acc.name}`,
     body: `<label>${isCash ? "How much cash is there now? (RM)" : "Balance in your bank app or statement (RM)"}
@@ -330,7 +368,7 @@ function lineDialog(r) {
       route();
     },
     actions: [
-      ...(canEdit && !r.transfer_id && !r.check_id ? [{ label: "Change", onClick: () => (setTimeout(() => moneyDialog(null, r)), true) }] : []),
+      ...(canEdit && !r.transfer_id && !r.check_id ? [{ label: "Change", onClick: () => (setTimeout(() => (r.account_kind === "petty" ? pettyDialog(null, r) : moneyDialog(null, r))), true) }] : []),
       ...(canEdit
         ? [{
             label: "Delete",
@@ -364,7 +402,7 @@ function linesTable(rows, { showAccount, showBalance }) {
         return `<tr class="clickable" data-line="${i}">
           <td class="nowrap">${shortDate(r.date)}</td>
           <td><strong>${esc(r.category)}</strong><div class="muted small"><span class="m-date">${shortDate(r.date)}${sub ? " · " : ""}</span>${esc(sub)}</div></td>
-          <td class="num ${r.transfer_id ? "muted" : r.direction === "in" ? "in" : ""}" ${r.transfer_id ? 'title="Moved between your own accounts: not money in or out"' : ""}>${r.transfer_id ? "⇄" : r.direction === "in" ? "+" : "−"} ${fmtMoney(r.amount)}</td>
+          <td class="num ${r.transfer_id ? "muted" : r.direction === "in" ? "in" : ""}" ${r.transfer_id ? 'title="Moved between your own accounts: not counted as money in or paid out"' : ""}>${r.transfer_id ? "⇄" : r.direction === "in" ? "+" : "−"} ${fmtMoney(r.amount)}</td>
           ${showBalance ? `<td class="num">${fmtMoney(r.balance)}</td>` : ""}
           <td>${r.document_id ? "📎" : needsSlip ? badge("No slip", r.transfer_id ? "bad" : "warn") : ""}</td></tr>`;
       })
@@ -378,7 +416,7 @@ function bigButtons() {
   return can("cash.record")
     ? `<div class="cash-buttons">
         <button class="btn big in" data-cash="in"><span>+</span> Money in</button>
-        <button class="btn big out" data-cash="out"><span>−</span> Money out</button>
+        <button class="btn big out" data-cash="out"><span>−</span> Petty cash use</button>
         <button class="btn big" data-cash="bankin"><span>🏦</span> Bank in</button></div>`
     : "";
 }
@@ -386,7 +424,9 @@ function wireButtons(main) {
   $$("[data-cash]", main).forEach((b) =>
     b.addEventListener("click", () => {
       const k = b.dataset.cash;
-      if (k === "in" || k === "out") moneyDialog(k);
+      if (k === "in") moneyDialog(k);
+      else if (k === "out") pettyDialog("out");
+      else if (k === "topup") pettyDialog("in");
       else if (k === "bankin") bankInDialog();
       else if (k === "count") countDialog(b.dataset.account);
     })
@@ -420,23 +460,34 @@ registerView("cash", {
         <span class="hint">${esc(checkText)}</span>
         ${can("cash.record") ? `<button class="btn small" data-cash="count" data-account="${a.id}">${a.kind === "cash" ? "Count cash" : "Check balance"}</button>` : ""}</div>`;
     };
+    const pettyCard = (a) => `<div class="card money-card petty ${a.balance < 0 ? "neg" : ""}">
+        <span class="muted">👛 Petty cash</span>
+        <span class="money-big">${fmtMoney(a.balance)}</span>
+        <div class="split"><div><span class="muted">Topped up</span><strong>${fmtMoney(a.topped_up)}</strong></div>
+          <div><span class="muted">Used</span><strong>${fmtMoney(a.used)}</strong></div></div>
+        <span class="hint">${esc(monthLabel(cashState.month))}${a.last_check ? ` · counted ${fmtDate(a.last_check.check_date)}` : ""}</span>
+        <div class="petty-buttons">${can("cash.record") ? `<button class="btn small" data-cash="topup">Top up</button>` : ""}
+          ${a.id && can("cash.record") ? `<button class="btn small" data-cash="count" data-account="${a.id}">Count</button>` : ""}
+          ${a.id ? `<button class="btn small ghost" id="petty-history">See all →</button>` : ""}</div></div>`;
     const rows = recent.rows.slice(-6).reverse();
     main.innerHTML = `<div class="page-head"><h1>Cash flow</h1><span class="spacer"></span>
         ${can("cash.accounts") ? `<button class="btn ghost small" id="manage-acc">Accounts</button>` : ""}</div>
       ${bigButtons()}
       ${todo.map((t) => `<p class="note bad">${esc(t)}</p>`).join("")}
-      <div class="money-cards">${d.accounts.filter((a) => a.active).map(card).join("")}</div>
+      <div class="money-cards">${d.accounts.filter((a) => a.active).map(card).join("")}${pettyCard(d.petty)}</div>
       <div class="card section">
-        <div class="month-head"><h3>Money in and out</h3>${monthPicker()}</div>
+        <div class="month-head"><h3>Drawer and bank</h3>${monthPicker()}</div>
         <div class="in-out"><div><span class="muted">Money in</span><span class="money-mid in">${fmtMoney(d.money_in)}</span></div>
-          <div><span class="muted">Money out</span><span class="money-mid">${fmtMoney(d.money_out)}</span></div>
+          <div><span class="muted">Paid out</span><span class="money-mid">${fmtMoney(d.money_out)}</span></div>
           <div><span class="muted">${d.net >= 0 ? "Left over" : "Spent more than came in"}</span><span class="money-mid">${fmtMoney(Math.abs(d.net))}</span></div></div>
+        <p class="hint">Petty cash is separate and not counted here.</p>
       </div>
       <div class="card section"><div class="month-head"><h3>Latest</h3><a href="#/cashbook" class="btn ghost small">See all →</a></div>
         ${linesTable(rows, { showAccount: true })}</div>`;
     wireButtons(main);
     wireMonthPicker(main);
     wireLines(main, rows);
+    $("#petty-history")?.addEventListener("click", () => ((cashState.account = String(d.petty.id)), go("#/cashbook")));
     $("#manage-acc")?.addEventListener("click", manageAccounts);
   },
 });
@@ -459,7 +510,7 @@ registerView("cashbook", {
     main.innerHTML = `<div class="page-head"><h1>History</h1><span class="spacer"></span><button class="btn small" data-report="sales">⬇ Cash sales report</button><button class="btn small" data-report="bankins">⬇ Bank-in report</button></div>
       ${bigButtons()}
       <div class="toolbar">
-        <div class="chips">${[["", "All"], ...m.accounts.filter((a) => a.active || String(a.id) === cashState.account).map((a) => [String(a.id), a.name])]
+        <div class="chips">${[["", "Drawer and bank"], ...m.accounts.filter((a) => a.active || String(a.id) === cashState.account).map((a) => [String(a.id), a.name]), ...(m.petty ? [[String(m.petty.id), "👛 Petty cash"]] : [])]
           .map(([id, n]) => `<button class="chip ${cashState.account === id ? "active" : ""}" data-acc="${id}">${esc(n)}</button>`).join("")}</div>
         <span class="spacer"></span>${monthPicker()}
       </div>

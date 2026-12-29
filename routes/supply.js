@@ -57,7 +57,7 @@ router.get("/supply", requirePerm("supply.view"), async (req, res) => {
        FROM supply_payments p LEFT JOIN cash_entries e ON e.id = p.cash_entry_id LEFT JOIN cash_accounts a ON a.id = e.account_id
        ORDER BY p.paid_on DESC, p.id DESC`
     ),
-    pool.query("SELECT id, name, kind FROM cash_accounts WHERE active ORDER BY kind, id"),
+    pool.query("SELECT id, name, kind FROM cash_accounts WHERE active AND kind <> 'petty' ORDER BY kind, id"),
   ]);
   const byOrder = new Map(orders.rows.map((o) => [o.id, Object.assign(o, { no: orderNo(o.id), lines: [] })]));
   for (const { order_id, ...l } of lines.rows) byOrder.get(order_id)?.lines.push(l);
@@ -294,10 +294,10 @@ router.post("/supply/payments", requirePerm("supply.pay"), async (req, res) => {
     if (amount > owed) throw new HttpError(400, owed > 0 ? `${shop.name} only owes RM ${owed.toFixed(2)}` : `${shop.name} doesn't owe anything`);
     // Until Cash flow is set up there is no account to put the money in.
     let entryId = null;
-    const { rows: accounts } = await db.query("SELECT 1 FROM cash_accounts WHERE active LIMIT 1");
+    const { rows: accounts } = await db.query("SELECT 1 FROM cash_accounts WHERE active AND kind <> 'petty' LIMIT 1");
     if (accounts.length) {
       const acc = await getAccount(db, Number(b.account_id) || 0);
-      if (!acc.active) throw new HttpError(400, "That account is switched off");
+      if (!acc.active || acc.kind === "petty") throw new HttpError(400, "That account is switched off");
       checkDate(acc, date);
       const { rows } = await db.query(
         `INSERT INTO cash_entries (account_id, entry_date, direction, amount, category, description, document_id, created_by)

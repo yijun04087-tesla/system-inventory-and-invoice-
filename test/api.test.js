@@ -1137,6 +1137,42 @@ test("cash flow: accounts, money in/out, bank-in with proof, counts and checks",
   assert.equal(typeof dash.cash_on_hand, "number");
 });
 
+test("petty cash is separate from the drawer, sales, bank-ins and bank", async () => {
+  const t = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const get = async (p) => (await call("GET", p, { token: adminToken })).data;
+  const main = async () => {
+    const o = await get(`/cash/overview?from=${t}&to=${t}`);
+    const rows = (await get(`/cash/ledger?from=${t}&to=${t}`)).rows.map((r) => `${r.source}${r.id}`);
+    return { bal: o.accounts.map((a) => [a.id, a.balance]), hand: o.cash_on_hand, bank: o.in_bank, total: o.total, in: o.money_in, out: o.money_out, cat: o.by_category, rows };
+  };
+  const post = (body) => call("POST", "/cash/entries", { token: adminToken, body: { petty: true, entry_date: t, ...body } });
+  const before = await main();
+  assert.equal((await get("/cash/meta")).petty, null);
+
+  assert.equal((await post({ direction: "in", amount: 300, category: "Petty cash top-up" })).status, 201);
+  const use = await post({ direction: "out", amount: 45.5, category: "Ice" });
+  assert.equal(use.status, 201);
+  let o = await get(`/cash/overview?from=${t}&to=${t}`);
+  assert.deepEqual([o.petty.balance, o.petty.topped_up, o.petty.used], [254.5, 300, 45.5]);
+  assert.deepEqual(await main(), before, "drawer, bank, totals and history don't move");
+  assert.equal((await get(`/cash/ledger?account_id=${o.petty.id}&from=${t}&to=${t}`)).closing, 254.5);
+
+  // Change a line, and keep it from crossing over to the drawer.
+  assert.equal((await call("PUT", `/cash/entries/${use.data.id}`, { token: adminToken, body: { petty: true, amount: 40 } })).status, 200);
+  const drawer = o.accounts.find((a) => a.kind === "cash");
+  assert.equal((await call("PUT", `/cash/entries/${use.data.id}`, { token: adminToken, body: { account_id: drawer.id } })).status, 400);
+  assert.equal((await call("POST", "/cash/transfers", { token: adminToken, body: { from_account_id: drawer.id, to_account_id: o.petty.id, amount: 10 } })).status, 400);
+  assert.equal((await call("PUT", `/cash/accounts/${o.petty.id}`, { token: adminToken, body: { kind: "cash" } })).status, 400);
+
+  // Counting it books the difference in petty cash only.
+  const chk = await call("POST", "/cash/checks", { token: adminToken, body: { account_id: o.petty.id, check_date: t, counted: 255, adjust: true } });
+  assert.equal(chk.data.difference, -5);
+  o = await get(`/cash/overview?from=${t}&to=${t}`);
+  assert.deepEqual([o.petty.balance, o.petty.used], [255, 40]);
+  assert.deepEqual(await main(), before);
+  assert.equal((await get("/dashboard")).cash_accounts, 2);
+});
+
 test("cash flow: Excel download has a summary and a sheet per account", async () => {
   const ExcelJS = require("exceljs");
   const res = await fetch(base + "/cash/export.xlsx", { headers: { Authorization: `Bearer ${adminToken}` } });
